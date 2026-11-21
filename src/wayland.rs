@@ -2,9 +2,9 @@
 
 use std::collections::HashMap;
 use std::env;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use calloop::{EventLoop, LoopSignal};
+use calloop::{EventLoop, LoopSignal, timer::{TimeoutAction, Timer}};
 use calloop_wayland_source::WaylandSource;
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
@@ -33,7 +33,7 @@ use wayland_client::{
     protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
 };
 
-use crate::{apps, draw, font, icons};
+use crate::{anim, apps, draw, font, icons};
 
 enum Outcome {
     Cancel,
@@ -47,6 +47,7 @@ struct Launcher {
     shm: Shm,
     pool: SlotPool,
     icon_cache: HashMap<usize, Option<crate::icons::Icon>>,
+    anim: anim::Animation,
     layer: Option<LayerSurface>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
     pointer: Option<wl_pointer::WlPointer>,
@@ -97,7 +98,18 @@ pub fn run(initial_query: &str) -> Result<(), String> {
     );
     layer.set_size(draw::WIDTH as u32, draw::HEIGHT as u32);
     layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+    layer.set_margin(-anim::SLIDE as i32, 0, 0, 0);
     layer.commit();
+
+    let mut event_loop: EventLoop<Launcher> =
+        EventLoop::try_new().map_err(|e| format!("event loop: {e}"))?;
+    event_loop
+        .handle()
+        .insert_source(
+            Timer::immediate(),
+            |_: Instant, _: &mut (), launcher: &mut Launcher| launcher.tick(),
+        )
+        .map_err(|e| format!("timer source: {e}"))?;
 
     let mut launcher = Launcher {
         registry_state: RegistryState::new(&globals),
@@ -106,6 +118,7 @@ pub fn run(initial_query: &str) -> Result<(), String> {
         shm,
         pool,
         icon_cache: HashMap::new(),
+        anim: anim::Animation::new(Instant::now(), (draw::PROMPT_H + draw::PAD) as f32),
         layer: Some(layer),
         keyboard: None,
         pointer: None,
@@ -121,8 +134,6 @@ pub fn run(initial_query: &str) -> Result<(), String> {
         outcome: Outcome::Cancel,
     };
 
-    let mut event_loop: EventLoop<Launcher> =
-        EventLoop::try_new().map_err(|e| format!("event loop: {e}"))?;
     launcher.exit = Some(event_loop.get_signal());
     WaylandSource::new(conn, queue)
         .insert(event_loop.handle())
@@ -141,11 +152,38 @@ pub fn run(initial_query: &str) -> Result<(), String> {
 }
 
 impl Launcher {
+    /// Begin the close fade; the loop stops when the fade completes.
     fn finish(&mut self, outcome: Outcome) {
-        self.outcome = outcome;
-        if let Some(exit) = &self.exit {
-            exit.stop();
+        if self.anim.is_closing() {
+            return;
         }
+        self.outcome = outcome;
+        self.anim.start_close(Instant::now());
+    }
+
+    fn page(&self) -> usize {
+        self.selected / draw::VISIBLE_ROWS * draw::VISIBLE_ROWS
+    }
+
+    fn selected_row_y(&self) -> f32 {
+        (draw::PROMPT_H + draw::PAD + (self.selected - self.page()) as i32 * draw::ROW_H) as f32
+    }
+
+    /// One animation tick. The timer reschedules itself for the launcher's
+    /// whole (short) lifetime; idle ticks are a no-op without a redraw.
+    fn tick(&mut self) -> TimeoutAction {
+        let step = self.anim.advance(Instant::now());
+        if step == anim::Step::Done {
+            if let Some(exit) = &self.exit {
+                exit.stop();
+            }
+            return TimeoutAction::Drop;
+        }
+        let moved = self.anim.settle_highlight(self.selected_row_y(), self.page());
+        if matches!(step, anim::Step::Fading) || moved {
+            self.redraw();
+        }
+        TimeoutAction::ToDuration(Duration::from_millis(8))
     }
 
     fn refilter(&mut self) {
@@ -181,7 +219,19 @@ impl Launcher {
             else {
                 return;
             };
-            draw::frame(canvas, text, query, &names, &row_icons, *selected, w, h);
+            draw::frame(
+                canvas,
+                text,
+                query,
+                &names,
+                &row_icons,
+                *selected,
+                self.anim.highlight_y.round() as i32,
+                w,
+                h,
+            );
+            draw::apply_window_alpha(canvas, (self.anim.alpha * 255.0).round() as u8);
+            layer.set_margin(-self.anim.offset.round() as i32, 0, 0, 0);
             layer.wl_surface().damage_buffer(0, 0, w, h);
             if buffer.attach_to(layer.wl_surface()).is_ok() {
                 layer.commit();
@@ -203,6 +253,9 @@ impl Launcher {
     }
 
     fn on_key(&mut self, event: KeyEvent) {
+        if self.anim.is_closing() {
+            return;
+        }
         match event.keysym {
             Keysym::Escape => self.finish(Outcome::Cancel),
             Keysym::Return => {
@@ -447,7 +500,7 @@ impl PointerHandler for Launcher {
         let Some(layer) = self.layer.as_ref() else { return };
         let surface = layer.wl_surface().clone();
         for event in events {
-            if event.surface != surface {
+            if event.surface != surface || self.anim.is_closing() {
                 continue;
             }
             match event.kind {

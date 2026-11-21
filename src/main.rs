@@ -1,3 +1,4 @@
+mod anim;
 mod apps;
 mod draw;
 mod font;

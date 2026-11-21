@@ -27,6 +27,7 @@ pub fn frame(
     names: &[&str],
     icons: &[Option<&Icon>],
     selected: usize,
+    highlight_y: i32,
     w: i32,
     h: i32,
 ) {
@@ -50,7 +51,7 @@ pub fn frame(
         let y = PROMPT_H + PAD + row as i32 * ROW_H;
         let idx = page + row;
         if idx == selected {
-            rect(canvas, w, h, 0, y, w, ROW_H, SEL);
+            rect(canvas, w, h, 0, highlight_y, w, ROW_H, SEL);
         }
         let mut text_x = PAD + 6;
         if let Some(icon) = icon {
@@ -99,6 +100,20 @@ pub fn blit_rgba(canvas: &mut [u8], w: i32, h: i32, x: i32, y: i32, icon: &Icon)
             d[2] = (sr + (d[2] as u16 * ia + 127) / 255) as u8;
             d[3] = (sa + (d[3] as u16 * ia + 127) / 255) as u8;
         }
+    }
+}
+
+/// Scale every premultiplied pixel by a window-level alpha (open/close fade).
+pub fn apply_window_alpha(canvas: &mut [u8], alpha: u8) {
+    if alpha == 255 {
+        return;
+    }
+    let a = alpha as u16;
+    for px in canvas.as_chunks_mut::<4>().0 {
+        px[0] = ((px[0] as u16 * a + 127) / 255) as u8;
+        px[1] = ((px[1] as u16 * a + 127) / 255) as u8;
+        px[2] = ((px[2] as u16 * a + 127) / 255) as u8;
+        px[3] = ((px[3] as u16 * a + 127) / 255) as u8;
     }
 }
 
