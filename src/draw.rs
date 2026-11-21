@@ -149,8 +149,11 @@ pub fn rounded_fill(
     rgba: [u8; 4],
 ) {
     let radius = radius.min(rw / 2).min(rh / 2);
+    // Non-overlapping decomposition — overlapping blends would double-apply
+    // the alpha and show a darker rectangle in the middle.
     rect(canvas, w, h, x + radius, y, rw - 2 * radius, rh, rgba);
-    rect(canvas, w, h, x, y + radius, rw, rh - 2 * radius, rgba);
+    rect(canvas, w, h, x, y + radius, radius, rh - 2 * radius, rgba);
+    rect(canvas, w, h, x + rw - radius, y + radius, radius, rh - 2 * radius, rgba);
     let [r, g, b, a] = rgba;
     let (fr, fg, fb, fa) = (r as f32, g as f32, b as f32, a as f32);
     let rr = radius as f32;
@@ -272,6 +275,28 @@ mod tests {
             let first = first.expect("every row paints something opaque");
             assert!(first <= last + 1, "corner must be convex, tolerance 1px AA");
             last = first;
+        }
+    }
+
+    /// The background must be uniformly opaque: the corner decomposition must
+    /// not double-blend the alpha (a darker rectangle core was shipped once).
+    #[test]
+    fn rounded_fill_alpha_is_uniform() {
+        let (w, h, r) = (40, 40, 10);
+        let mut canvas = vec![0u8; (w * h * 4) as usize];
+        rounded_fill(&mut canvas, w, h, 0, 0, w, h, r, [200, 100, 50, 242]);
+        let alpha_at = |px: i32, py: i32| canvas[((py * w + px) * 4 + 3) as usize];
+        let samples = [
+            (5, 5),           // left strip (corner block region)
+            (w / 2, 5),       // middle column, top
+            (5, h / 2),       // left strip, middle
+            (w / 2, h / 2),   // exact center of the old double-painted area
+            (w - 5, h / 2),   // right strip
+            (w / 2, h - 5),   // middle column, bottom
+            (w - 5, h - 5),   // bottom-right block
+        ];
+        for (px, py) in samples {
+            assert_eq!(alpha_at(px, py), 242, "non-uniform alpha at ({px},{py})");
         }
     }
 
