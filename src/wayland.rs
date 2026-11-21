@@ -179,7 +179,6 @@ impl Launcher {
             return TimeoutAction::ToDuration(Duration::from_millis(8));
         }
         let step = self.anim.advance(Instant::now());
-        eprintln!("T {}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis());
         if step == anim::Step::Done {
             if let Some(exit) = &self.exit {
                 exit.stop();
