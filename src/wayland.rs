@@ -56,6 +56,7 @@ struct Launcher {
     query: String,
     selected: usize,
     modifiers: Modifiers,
+    configured: bool,
     text: font::Text,
     width: u32,
     height: u32,
@@ -127,6 +128,7 @@ pub fn run(initial_query: &str) -> Result<(), String> {
         query: initial_query.to_owned(),
         selected: 0,
         modifiers: Modifiers::default(),
+        configured: false,
         text,
         width: draw::WIDTH as u32,
         height: draw::HEIGHT as u32,
@@ -172,7 +174,12 @@ impl Launcher {
     /// One animation tick. The timer reschedules itself for the launcher's
     /// whole (short) lifetime; idle ticks are a no-op without a redraw.
     fn tick(&mut self) -> TimeoutAction {
+        if !self.configured {
+            // Never attach a buffer before the initial layer-shell configure.
+            return TimeoutAction::ToDuration(Duration::from_millis(8));
+        }
         let step = self.anim.advance(Instant::now());
+        eprintln!("T {}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis());
         if step == anim::Step::Done {
             if let Some(exit) = &self.exit {
                 exit.stop();
@@ -370,6 +377,7 @@ impl LayerShellHandler for Launcher {
         if self.layer.as_ref() != Some(layer) {
             return;
         }
+        self.configured = true;
         let w = configure.new_size.0.max(draw::WIDTH as u32);
         let h = configure.new_size.1.max(draw::HEIGHT as u32);
         if (w, h) != (self.width, self.height) {

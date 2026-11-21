@@ -7,11 +7,13 @@ pub const WIDTH: i32 = 640;
 pub const HEIGHT: i32 = 420;
 pub const ROW_H: i32 = 34;
 pub const VISIBLE_ROWS: usize = 10;
-pub const FONT_PX: f32 = 15.0;
+pub const FONT_PX: f32 = 16.0;
 pub const PAD: i32 = 10;
 pub const PROMPT_H: i32 = 36;
 
 const BG: [u8; 4] = [16, 16, 22, 242]; // r, g, b, a (premultiplied on blit)
+const CORNER_RADIUS: i32 = 14;
+const SEL_RADIUS: i32 = 9;
 const FG: [u8; 3] = [230, 230, 235];
 const FG_DIM: [u8; 3] = [148, 148, 158];
 const SEL: [u8; 4] = [46, 88, 140, 255];
@@ -31,7 +33,10 @@ pub fn frame(
     w: i32,
     h: i32,
 ) {
-    rect(canvas, w, h, 0, 0, w, h, BG);
+    // The canvas is a reused pool slot: stale pixels from earlier frames
+    // (square corners, mid-fade alphas) must go before painting.
+    canvas.fill(0);
+    rounded_fill(canvas, w, h, 0, 0, w, h, CORNER_RADIUS, BG);
     let qx = text.draw(canvas, w, h, PAD, PAD + FONT_PX as i32, FG, query);
     let cursor_w = 9;
     rect(
@@ -51,7 +56,7 @@ pub fn frame(
         let y = PROMPT_H + PAD + row as i32 * ROW_H;
         let idx = page + row;
         if idx == selected {
-            rect(canvas, w, h, 0, highlight_y, w, ROW_H, SEL);
+            rounded_fill(canvas, w, h, 4, highlight_y, w - 8, ROW_H, SEL_RADIUS, SEL);
         }
         let mut text_x = PAD + 6;
         if let Some(icon) = icon {
@@ -114,6 +119,34 @@ pub fn apply_window_alpha(canvas: &mut [u8], alpha: u8) {
         px[1] = ((px[1] as u16 * a + 127) / 255) as u8;
         px[2] = ((px[2] as u16 * a + 127) / 255) as u8;
         px[3] = ((px[3] as u16 * a + 127) / 255) as u8;
+    }
+}
+
+/// Fill a rounded rectangle (premultiplied src-over). Byte order: B, G, R, A.
+#[allow(clippy::too_many_arguments)]
+pub fn rounded_fill(
+    canvas: &mut [u8],
+    w: i32,
+    h: i32,
+    x: i32,
+    y: i32,
+    rw: i32,
+    rh: i32,
+    radius: i32,
+    rgba: [u8; 4],
+) {
+    let radius = radius.min(rw / 2).min(rh / 2);
+    let y0 = y.max(0);
+    let y1 = (y + rh).min(h);
+    for py in y0..y1 {
+        let edge_dy = (py - y).min(y + rh - 1 - py);
+        let inset = if edge_dy < radius {
+            let dx = (radius * radius - edge_dy * edge_dy) as f32;
+            radius - dx.sqrt().round() as i32
+        } else {
+            0
+        };
+        rect(canvas, w, h, x + inset, py, rw - 2 * inset, 1, rgba);
     }
 }
 

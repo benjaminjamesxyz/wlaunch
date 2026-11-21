@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 const PREFERRED: &[&str] = &[
     "Inter",
@@ -29,8 +30,7 @@ pub struct Text {
 
 impl Text {
     pub fn load() -> Result<Self, String> {
-        let path = find_font()
-            .ok_or("no usable font found in the standard font directories (searched XDG font dirs, /usr/local/share/fonts, /usr/share/fonts)")?;
+        let path = find_font().ok_or("no usable font found (tried fc-match and the standard font directories)")?;
         let bytes = fs::read(&path).map_err(|e| format!("reading {}: {e}", path.display()))?;
         let font = Font::from_bytes(bytes, FontSettings {
             collection_index: 0,
@@ -132,6 +132,18 @@ fn font_dirs() -> Vec<PathBuf> {
 }
 
 fn find_font() -> Option<PathBuf> {
+    // fontconfig knows best: honors the user's configured sans-serif.
+    // shortcut: shells out to fc-match; the directory scan below is the
+    // fallback for systems without fontconfig.
+    if let Ok(out) = Command::new("fc-match")
+        .args(["-f", "%{file}", "sans-serif"])
+        .output()
+    {
+        let path = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+        if path.is_file() {
+            return Some(path);
+        }
+    }
     let mut candidates: Vec<(u32, PathBuf)> = Vec::new();
     for dir in font_dirs() {
         collect_fonts(&dir, &mut candidates);
