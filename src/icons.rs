@@ -21,10 +21,21 @@ pub fn load(name: &str) -> Option<Icon> {
         .with_size(ICON_SIZE as u16)
         .find()?;
     let img = image::open(&path).ok()?.to_rgba8();
-    let (w, h) = (img.width(), img.height());
+    // Lookup returns the closest available size, which may be 128 px or
+    // larger; normalize every icon to ICON_SIZE before drawing.
+    let img = if img.width() == ICON_SIZE && img.height() == ICON_SIZE {
+        img
+    } else {
+        image::imageops::resize(
+            &img,
+            ICON_SIZE,
+            ICON_SIZE,
+            image::imageops::FilterType::Triangle,
+        )
+    };
     Some(Icon {
-        width: w,
-        height: h,
+        width: ICON_SIZE,
+        height: ICON_SIZE,
         rgba: img.into_raw(),
     })
 }
