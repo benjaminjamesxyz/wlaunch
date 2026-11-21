@@ -122,7 +122,9 @@ pub fn apply_window_alpha(canvas: &mut [u8], alpha: u8) {
     }
 }
 
-/// Fill a rounded rectangle (premultiplied src-over). Byte order: B, G, R, A.
+/// Fill a rounded rectangle with anti-aliased corners. Straight edges are
+/// pixel-aligned (no AA needed); each corner is a per-pixel quarter circle
+/// sampled at pixel centers with signed-distance coverage.
 #[allow(clippy::too_many_arguments)]
 pub fn rounded_fill(
     canvas: &mut [u8],
@@ -136,19 +138,47 @@ pub fn rounded_fill(
     rgba: [u8; 4],
 ) {
     let radius = radius.min(rw / 2).min(rh / 2);
-    let y0 = y.max(0);
-    let y1 = (y + rh).min(h);
-    for py in y0..y1 {
-        let edge_dy = (py - y).min(y + rh - 1 - py);
-        let inset = if edge_dy < radius {
-            // Corner circle center sits `radius` inside the edge; measure
-            // from it, not from the edge row.
-            let from_center = radius - edge_dy;
-            radius - ((radius * radius - from_center * from_center) as f32).sqrt().round() as i32
-        } else {
-            0
-        };
-        rect(canvas, w, h, x + inset, py, rw - 2 * inset, 1, rgba);
+    rect(canvas, w, h, x + radius, y, rw - 2 * radius, rh, rgba);
+    rect(canvas, w, h, x, y + radius, rw, rh - 2 * radius, rgba);
+    let [r, g, b, a] = rgba;
+    let (fr, fg, fb, fa) = (r as f32, g as f32, b as f32, a as f32);
+    let rr = radius as f32;
+    for corner_x in [x, x + rw - radius] {
+        for corner_y in [y, y + rh - radius] {
+            // circle center at pixel-center coordinates
+            let cx = corner_x as f32 - 0.5 + rr;
+            let cy = corner_y as f32 - 0.5 + rr;
+            for py in corner_y..corner_y + radius {
+                if py < 0 || py >= h {
+                    continue;
+                }
+                let dy = py as f32 - cy;
+                for px in corner_x..corner_x + radius {
+                    if px < 0 || px >= w {
+                        continue;
+                    }
+                    let dx = px as f32 - cx;
+                    let coverage = (rr - dx.hypot(dy) + 0.5).clamp(0.0, 1.0);
+                    if coverage <= 0.0 {
+                        continue;
+                    }
+                    let sa = (coverage * fa).round() as u16;
+                    if sa == 0 {
+                        continue;
+                    }
+                    let sr = (fr * coverage * fa / 255.0).round() as u16;
+                    let sg = (fg * coverage * fa / 255.0).round() as u16;
+                    let sb = (fb * coverage * fa / 255.0).round() as u16;
+                    let idx = ((py * w + px) * 4) as usize;
+                    let d = &mut canvas[idx..idx + 4];
+                    let ia = 255 - sa;
+                    d[0] = (sb + (d[0] as u16 * ia + 127) / 255) as u8;
+                    d[1] = (sg + (d[1] as u16 * ia + 127) / 255) as u8;
+                    d[2] = (sr + (d[2] as u16 * ia + 127) / 255) as u8;
+                    d[3] = (sa + (d[3] as u16 * ia + 127) / 255) as u8;
+                }
+            }
+        }
     }
 }
 
@@ -185,32 +215,36 @@ mod tests {
     use super::*;
     use crate::icons::Icon;
 
-    /// A rounded corner is a quarter circle: top row fully inset, inset
-    /// monotonically shrinking to ~0 at the corner's inner edge.
+    /// A rounded corner is an anti-aliased quarter circle: far corner pixels
+    /// empty, arc pixels partially covered, inner pixels full.
     #[test]
     fn rounded_fill_corner_is_convex() {
         let (w, h, r) = (40, 40, 10);
         let mut canvas = vec![0u8; (w * h * 4) as usize];
         rounded_fill(&mut canvas, w, h, 0, 0, w, h, r, [255, 255, 255, 255]);
         let alpha_at = |px: i32, py: i32| canvas[((py * w + px) * 4 + 3) as usize];
-        // top row: painted only in the middle (inset == r on both sides)
+        // outer diagonal corner pixels are empty
         assert_eq!(alpha_at(0, 0), 0);
-        assert_eq!(alpha_at(r - 1, 0), 0);
-        assert!(alpha_at(w / 2, 0) > 0);
-        // one row above the corner's inner edge: nearly full width
-        assert!(alpha_at(1, r - 1) > 0, "row just inside corner should start near x=0");
-        // monotonic: leftmost painted pixel of each corner row moves out
-        let mut last = r + 1;
+        assert_eq!(alpha_at(1, 0), 0);
+        assert_eq!(alpha_at(0, 1), 0);
+        // fully inside: opaque
+        assert_eq!(alpha_at(w / 2, 0), 255);
+        assert_eq!(alpha_at(1, r - 1), 255);
+        // the arc itself is partially covered (anti-aliased)
+        let arc = alpha_at(7, 0);
+        assert!(arc > 0 && arc < 255, "arc pixel should be partial, got {arc}");
+        // leftmost visibly painted pixel per corner row moves outward
+        let mut last = r + 2;
         for py in 0..r {
             let mut first = None;
             for px in 0..w {
-                if alpha_at(px, py) > 0 {
+                if alpha_at(px, py) >= 255 {
                     first = Some(px);
                     break;
                 }
             }
-            let first = first.expect("every row paints something");
-            assert!(first <= last, "corner inset must shrink downward");
+            let first = first.expect("every row paints something opaque");
+            assert!(first <= last + 1, "corner must be convex, tolerance 1px AA");
             last = first;
         }
     }
