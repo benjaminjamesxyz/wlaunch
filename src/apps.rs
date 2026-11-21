@@ -11,6 +11,7 @@ pub struct App {
     pub name: String,
     pub exec: String,
     pub terminal: bool,
+    pub icon_name: Option<String>,
 }
 
 /// Scan the XDG application directories. The first entry per desktop file ID
@@ -76,6 +77,7 @@ fn parse(path: &Path) -> Option<App> {
     let mut is_app = false;
     let mut skip = false;
     let mut terminal = false;
+    let mut icon = None;
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -101,6 +103,9 @@ fn parse(path: &Path) -> Option<App> {
             "NoDisplay" => skip |= value == "true",
             "Hidden" => skip |= value == "true",
             "Terminal" => terminal = value == "true",
+            "Icon" => {
+                icon.get_or_insert(value);
+            }
             _ => {}
         }
     }
@@ -113,6 +118,7 @@ fn parse(path: &Path) -> Option<App> {
         name: name.to_owned(),
         exec: strip_field_codes(exec),
         terminal,
+        icon_name: icon.filter(|i| !i.is_empty()).map(str::to_owned),
     })
 }
 

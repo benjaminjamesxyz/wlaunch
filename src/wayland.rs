@@ -1,5 +1,6 @@
 //! Direct Wayland session: wlr-layer-shell surface, seat input, shm rendering.
 
+use std::collections::HashMap;
 use std::env;
 use std::time::Duration;
 
@@ -32,7 +33,7 @@ use wayland_client::{
     protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
 };
 
-use crate::{apps, draw, font};
+use crate::{apps, draw, font, icons};
 
 enum Outcome {
     Cancel,
@@ -45,6 +46,7 @@ struct Launcher {
     seat_state: SeatState,
     shm: Shm,
     pool: SlotPool,
+    icon_cache: HashMap<usize, Option<crate::icons::Icon>>,
     layer: Option<LayerSurface>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
     pointer: Option<wl_pointer::WlPointer>,
@@ -103,6 +105,7 @@ pub fn run(initial_query: &str) -> Result<(), String> {
         seat_state: SeatState::new(&globals, &qh),
         shm,
         pool,
+        icon_cache: HashMap::new(),
         layer: Some(layer),
         keyboard: None,
         pointer: None,
@@ -153,7 +156,24 @@ impl Launcher {
     fn redraw(&mut self) {
         let Some(layer) = self.layer.as_ref() else { return };
         let (w, h) = (self.width as i32, self.height as i32);
+        let page = self.selected / draw::VISIBLE_ROWS * draw::VISIBLE_ROWS;
+        let visible: Vec<usize> = self
+            .filtered
+            .iter()
+            .skip(page)
+            .take(draw::VISIBLE_ROWS)
+            .copied()
+            .collect();
+        for &i in &visible {
+            self.icon_cache
+                .entry(i)
+                .or_insert_with(|| icons::load(self.apps[i].icon_name.as_deref().unwrap_or("")));
+        }
         let names: Vec<&str> = self.filtered.iter().map(|&i| self.apps[i].name.as_str()).collect();
+        let row_icons: Vec<Option<&crate::icons::Icon>> = visible
+            .iter()
+            .map(|&i| self.icon_cache.get(&i).and_then(|s| s.as_ref()))
+            .collect();
         {
             let Self { pool, text, query, selected, .. } = self;
             let Ok((buffer, canvas)) =
@@ -161,7 +181,7 @@ impl Launcher {
             else {
                 return;
             };
-            draw::frame(canvas, text, query, &names, *selected, w, h);
+            draw::frame(canvas, text, query, &names, &row_icons, *selected, w, h);
             layer.wl_surface().damage_buffer(0, 0, w, h);
             if buffer.attach_to(layer.wl_surface()).is_ok() {
                 layer.commit();

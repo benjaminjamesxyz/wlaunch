@@ -52,12 +52,15 @@ bind = SUPER, D, exec, wlaunch
   field codes, dedupes, filters.
 - `src/font.rs` — finds a system font (preferred-family scoring) and
   rasterizes glyphs with fontdue.
+- `src/icons.rs` — resolves freedesktop icon names via `freedesktop-icons`
+  and decodes/downscales to 24 px RGBA (PNG-backed themes; SVG skipped).
 - `src/draw.rs` — composes frames into premultiplied ARGB8888 pixels.
 
 App commands run via `sh -c`, detached. `Terminal=true` entries run inside
-`$TERMINAL -e` when that variable is set.
+`$TERMINAL -e` when that variable is set. Icons are decoded lazily, only for
+rows on the visible page, and cached per app.
 
 ## Not implemented (by design, for now)
 
-Icons, fuzzy matching, config file, daemon/IPC warm start, keyboard repeat,
-XDG desktop actions.
+SVG icons, fuzzy matching, config file, daemon/IPC warm start, keyboard
+repeat, XDG desktop actions.

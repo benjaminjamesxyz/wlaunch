@@ -1,6 +1,7 @@
 //! CPU frame composition for the launcher window.
 
 use crate::font::Text;
+use crate::icons::{ICON_SIZE, Icon};
 
 pub const WIDTH: i32 = 640;
 pub const HEIGHT: i32 = 420;
@@ -24,6 +25,7 @@ pub fn frame(
     text: &mut Text,
     query: &str,
     names: &[&str],
+    icons: &[Option<&Icon>],
     selected: usize,
     w: i32,
     h: i32,
@@ -44,21 +46,59 @@ pub fn frame(
     rect(canvas, w, h, 0, PROMPT_H, w, 1, RULE);
 
     let page = selected / VISIBLE_ROWS * VISIBLE_ROWS;
-    for (row, name) in names.iter().skip(page).take(VISIBLE_ROWS).enumerate() {
+    for (row, (name, icon)) in names.iter().zip(icons).skip(page).take(VISIBLE_ROWS).enumerate() {
         let y = PROMPT_H + PAD + row as i32 * ROW_H;
         let idx = page + row;
         if idx == selected {
             rect(canvas, w, h, 0, y, w, ROW_H, SEL);
         }
+        let mut text_x = PAD + 6;
+        if let Some(icon) = icon {
+            blit_rgba(canvas, w, h, PAD + 6, y + (ROW_H - icon.height as i32) / 2, icon);
+            text_x += ICON_SIZE as i32 + 8;
+        }
         text.draw_row(
             canvas,
             w,
             h,
-            PAD + 6,
+            text_x,
             y,
             if idx == selected { FG } else { FG_DIM },
             name,
         );
+    }
+}
+
+/// Blend one straight-alpha RGBA image into the premultiplied canvas.
+#[allow(clippy::too_many_arguments)]
+pub fn blit_rgba(canvas: &mut [u8], w: i32, h: i32, x: i32, y: i32, icon: &Icon) {
+    let gw = icon.width as i32;
+    for gy in 0..icon.height as i32 {
+        let py = y + gy;
+        if py < 0 || py >= h {
+            continue;
+        }
+        for gx in 0..gw {
+            let px = x + gx;
+            if px < 0 || px >= w {
+                continue;
+            }
+            let src = ((gy * gw + gx) * 4) as usize;
+            let sa = icon.rgba[src + 3] as u16;
+            if sa == 0 {
+                continue;
+            }
+            let idx = ((py * w + px) * 4) as usize;
+            let d = &mut canvas[idx..idx + 4];
+            let sb = (icon.rgba[src + 2] as u16 * sa + 127) / 255;
+            let sg = (icon.rgba[src + 1] as u16 * sa + 127) / 255;
+            let sr = (icon.rgba[src] as u16 * sa + 127) / 255;
+            let ia = 255 - sa;
+            d[0] = (sb + (d[0] as u16 * ia + 127) / 255) as u8;
+            d[1] = (sg + (d[1] as u16 * ia + 127) / 255) as u8;
+            d[2] = (sr + (d[2] as u16 * ia + 127) / 255) as u8;
+            d[3] = (sa + (d[3] as u16 * ia + 127) / 255) as u8;
+        }
     }
 }
 
@@ -93,6 +133,7 @@ pub fn rect(canvas: &mut [u8], w: i32, h: i32, x: i32, y: i32, rw: i32, rh: i32,
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::icons::Icon;
 
     #[test]
     fn rect_blends_and_clips() {
@@ -106,5 +147,22 @@ mod tests {
         assert!(px(0) < 256); // half-covered, not solid
         // Out of range no panic.
         rect(&mut canvas, 2, 2, 5, 5, 3, 3, [0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn blit_rgba_blends_alpha_and_clips() {
+        let mut canvas = vec![0u8; 2 * 4 * 4]; // 2x2
+        let icon = Icon {
+            width: 2,
+            height: 1,
+            // half-transparent red pixel, fully transparent pixel
+            rgba: vec![255, 0, 0, 128, 0, 0, 0, 0],
+        };
+        blit_rgba(&mut canvas, 2, 2, 0, 0, &icon);
+        // red: premultiplied r=128, alpha=128; nothing else painted
+        assert_eq!(&canvas[..4], &[0, 0, 128, 128]);
+        assert_eq!(&canvas[4..8], &[0, 0, 0, 0]);
+        // clipped below the canvas
+        blit_rgba(&mut canvas, 2, 2, 0, 5, &icon);
     }
 }

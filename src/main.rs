@@ -1,6 +1,7 @@
 mod apps;
 mod draw;
 mod font;
+mod icons;
 mod wayland;
 
 use std::process::ExitCode;
