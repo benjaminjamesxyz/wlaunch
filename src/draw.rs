@@ -63,7 +63,13 @@ pub fn frame(
     }
 
     let page = selected / VISIBLE_ROWS * VISIBLE_ROWS;
-    for (row, (name, icon)) in names.iter().zip(icons).skip(page).take(VISIBLE_ROWS).enumerate() {
+    for (row, (name, icon)) in names
+        .iter()
+        .zip(icons)
+        .skip(page)
+        .take(VISIBLE_ROWS)
+        .enumerate()
+    {
         let y = PROMPT_H + PAD + row as i32 * ROW_H;
         let idx = page + row;
         if idx == selected {
@@ -71,7 +77,14 @@ pub fn frame(
         }
         let mut text_x = PAD + 6;
         if let Some(icon) = icon {
-            blit_rgba(canvas, w, h, PAD + 6, y + (ROW_H - icon.height as i32) / 2, icon);
+            blit_rgba(
+                canvas,
+                w,
+                h,
+                PAD + 6,
+                y + (ROW_H - icon.height as i32) / 2,
+                icon,
+            );
             text_x += ICON_SIZE as i32 + 8;
         }
         text.draw_row(
@@ -153,7 +166,16 @@ pub fn rounded_fill(
     // the alpha and show a darker rectangle in the middle.
     rect(canvas, w, h, x + radius, y, rw - 2 * radius, rh, rgba);
     rect(canvas, w, h, x, y + radius, radius, rh - 2 * radius, rgba);
-    rect(canvas, w, h, x + rw - radius, y + radius, radius, rh - 2 * radius, rgba);
+    rect(
+        canvas,
+        w,
+        h,
+        x + rw - radius,
+        y + radius,
+        radius,
+        rh - 2 * radius,
+        rgba,
+    );
     let [r, g, b, a] = rgba;
     let (fr, fg, fb, fa) = (r as f32, g as f32, b as f32, a as f32);
     let rr = radius as f32;
@@ -161,8 +183,18 @@ pub fn rounded_fill(
     // corner_x/y are block origins; the center offset differs per side.
     let centers = [
         (x, y, x as f32 + rr - 0.5, y as f32 + rr - 0.5),
-        (x + rw - radius, y, x as f32 + rw as f32 - rr - 0.5, y as f32 + rr - 0.5),
-        (x, y + rh - radius, x as f32 + rr - 0.5, y as f32 + rh as f32 - rr - 0.5),
+        (
+            x + rw - radius,
+            y,
+            x as f32 + rw as f32 - rr - 0.5,
+            y as f32 + rr - 0.5,
+        ),
+        (
+            x,
+            y + rh - radius,
+            x as f32 + rr - 0.5,
+            y as f32 + rh as f32 - rr - 0.5,
+        ),
         (
             x + rw - radius,
             y + rh - radius,
@@ -250,24 +282,30 @@ mod tests {
         assert_eq!(alpha_at(1, 0), 0);
         assert_eq!(alpha_at(0, 1), 0);
         // fully inside: opaque
-        assert_eq!(alpha_at(w / 2, 0), 255);
-        assert_eq!(alpha_at(1, r - 1), 255);
+        assert_eq!(alpha_at(w / 2, 0), u8::MAX);
+        assert_eq!(alpha_at(1, r - 1), u8::MAX);
         // the arc itself is partially covered (anti-aliased)
         let arc = alpha_at(7, 0);
-        assert!(arc > 0 && arc < 255, "arc pixel should be partial, got {arc}");
+        assert!(
+            arc > 0 && arc < 255,
+            "arc pixel should be partial, got {arc}"
+        );
         // mirrored top-right corner: same shape, tangent to the right edge
         assert_eq!(alpha_at(w - 1, 0), 0, "outer right corner must be empty");
         assert_eq!(alpha_at(w - 4, 0), 0);
         let arc_r = alpha_at(w - 7, 0);
-        assert!(arc_r > 0 && arc_r < 255, "right arc pixel partial, got {arc_r}");
+        assert!(
+            arc_r > 0 && arc_r < 255,
+            "right arc pixel partial, got {arc_r}"
+        );
         // below the tangent row the corner is fully opaque
-        assert_eq!(alpha_at(w - 10, 2), 255);
+        assert_eq!(alpha_at(w - 10, 2), u8::MAX);
         // leftmost visibly painted pixel per corner row moves outward
         let mut last = r + 2;
         for py in 0..r {
             let mut first = None;
             for px in 0..w {
-                if alpha_at(px, py) >= 255 {
+                if alpha_at(px, py) == u8::MAX {
                     first = Some(px);
                     break;
                 }
@@ -287,13 +325,13 @@ mod tests {
         rounded_fill(&mut canvas, w, h, 0, 0, w, h, r, [200, 100, 50, 242]);
         let alpha_at = |px: i32, py: i32| canvas[((py * w + px) * 4 + 3) as usize];
         let samples = [
-            (5, 5),           // left strip (corner block region)
-            (w / 2, 5),       // middle column, top
-            (5, h / 2),       // left strip, middle
-            (w / 2, h / 2),   // exact center of the old double-painted area
-            (w - 5, h / 2),   // right strip
-            (w / 2, h - 5),   // middle column, bottom
-            (w - 5, h - 5),   // bottom-right block
+            (5, 5),         // left strip (corner block region)
+            (w / 2, 5),     // middle column, top
+            (5, h / 2),     // left strip, middle
+            (w / 2, h / 2), // exact center of the old double-painted area
+            (w - 5, h / 2), // right strip
+            (w / 2, h - 5), // middle column, bottom
+            (w - 5, h - 5), // bottom-right block
         ];
         for (px, py) in samples {
             assert_eq!(alpha_at(px, py), 242, "non-uniform alpha at ({px},{py})");

@@ -8,18 +8,18 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const PREFERRED: &[&str] = &[
-    "Inter",
-    "Roboto",
-    "NotoSans",
-    "DejaVuSans",
-    "LiberationSans",
-    "Ubuntu",
-    "FreeSans",
-    "OpenSans",
-    "Cantarell",
+    "inter",
+    "roboto",
+    "notosans",
+    "dejavusans",
+    "liberationsans",
+    "ubuntu",
+    "freesans",
+    "opensans",
+    "cantarell",
 ];
 
-const BANNED: &[&str] = &["Italic", "Bold", "Oblique", "Light", "Thin"];
+const BANNED: &[&str] = &["italic", "bold", "oblique", "light", "thin"];
 
 pub struct Text {
     font: Font,
@@ -30,19 +30,22 @@ pub struct Text {
 
 impl Text {
     pub fn load() -> Result<Self, String> {
-        let path = find_font().ok_or("no usable font found (tried fc-match and the standard font directories)")?;
+        let path = find_font()
+            .ok_or("no usable font found (tried fc-match and the standard font directories)")?;
         let bytes = fs::read(&path).map_err(|e| format!("reading {}: {e}", path.display()))?;
-        let font = Font::from_bytes(bytes, FontSettings {
-            collection_index: 0,
-            scale: 32.0,
-            load_substitutions: false,
-        })
+        let font = Font::from_bytes(
+            bytes,
+            FontSettings {
+                collection_index: 0,
+                scale: 32.0,
+                load_substitutions: false,
+            },
+        )
         .map_err(|e| format!("parsing {}: {e}", path.display()))?;
         let size = crate::draw::FONT_PX;
         let ascent = font
             .horizontal_line_metrics(size)
-            .map(|m| m.ascent as i32)
-            .unwrap_or(size as i32);
+            .map_or(size as i32, |m| m.ascent as i32);
         Ok(Self {
             font,
             size,
@@ -113,10 +116,9 @@ impl Text {
         color: [u8; 3],
         s: &str,
     ) -> i32 {
-        let baseline = row_y + (crate::draw::ROW_H + self.ascent) / 2;
+        let baseline = row_y + i32::midpoint(crate::draw::ROW_H, self.ascent);
         self.draw(canvas, w, h, x, baseline, color, s)
     }
-
 }
 
 fn font_dirs() -> Vec<PathBuf> {
@@ -159,18 +161,29 @@ fn find_font() -> Option<PathBuf> {
 }
 
 fn collect_fonts(dir: &Path, out: &mut Vec<(u32, PathBuf)>) {
-    let Ok(entries) = fs::read_dir(dir) else { return };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
             collect_fonts(&path, out);
             continue;
         }
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
-        if !(name.ends_with(".ttf") || name.ends_with(".otf")) {
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+            continue;
+        };
+        if !(ext.eq_ignore_ascii_case("ttf") || ext.eq_ignore_ascii_case("otf")) {
             continue;
         }
-        let stem = name.trim_end_matches(".ttf").trim_end_matches(".otf");
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or(name)
+            .to_ascii_lowercase();
         let mut score = 0;
         for (rank, preferred) in PREFERRED.iter().enumerate() {
             if stem.contains(preferred) {

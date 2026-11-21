@@ -51,10 +51,14 @@ fn data_dirs() -> Vec<PathBuf> {
 }
 
 fn walk(dir: &Path, rel: &str, f: &mut impl FnMut(&Path, &str)) {
-    let Ok(entries) = fs::read_dir(dir) else { return };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
     for entry in entries.flatten() {
         let file_name = entry.file_name();
-        let Some(name) = file_name.to_str() else { continue };
+        let Some(name) = file_name.to_str() else {
+            continue;
+        };
         let id = if rel.is_empty() {
             name.to_owned()
         } else {
@@ -90,7 +94,9 @@ fn parse(path: &Path) -> Option<App> {
         if !in_main {
             continue;
         }
-        let Some((key, value)) = line.split_once('=') else { continue };
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
         let value = value.trim();
         match key.trim() {
             "Type" => is_app = value == "Application",
@@ -100,8 +106,7 @@ fn parse(path: &Path) -> Option<App> {
             "Exec" => {
                 exec.get_or_insert(value);
             }
-            "NoDisplay" => skip |= value == "true",
-            "Hidden" => skip |= value == "true",
+            "NoDisplay" | "Hidden" => skip |= value == "true",
             "Terminal" => terminal = value == "true",
             "Icon" => {
                 icon.get_or_insert(value);
@@ -210,7 +215,7 @@ mod tests {
         let hits = filter(&apps, "fire");
         assert_eq!(hits, [0]);
         assert_eq!(filter(&apps, "FIREFOX").len(), 1);
-        assert!(filter(&apps, "zzz").is_empty());
+        assert_eq!(filter(&apps, "zzz"), Vec::new());
 
         assert_eq!(apps[0].exec, "firefox"); // %u stripped
         assert!(apps[1].terminal);

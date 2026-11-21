@@ -4,6 +4,23 @@ version = "0.1.0"
 edition = "2024"
 description = "Universal Wayland app launcher — layer-shell, no toolkit"
 
+[lints.rust]
+# priority -1 so tool-specific allows below override this blanket deny.
+warnings = { level = "deny", priority = -1 }
+
+[lints.clippy]
+all = "deny"
+pedantic = "deny"
+# Pixel/blend math moves between u8/u16/i32/f32 constantly; From/try_into
+# would drown the rasterizers in conversions without adding any safety.
+cast_possible_truncation = { level = "allow", priority = 1 }
+cast_possible_wrap = { level = "allow", priority = 1 }
+cast_precision_loss = { level = "allow", priority = 1 }
+cast_sign_loss = { level = "allow", priority = 1 }
+cast_lossless = { level = "allow", priority = 1 }
+# Glyph blitters legitimately use short locals (r, g, b, a, d, x, y).
+many_single_char_names = { level = "allow", priority = 1 }
+
 [dependencies]
 calloop = "0.14"
 calloop-wayland-source = "0.4"

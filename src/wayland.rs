@@ -4,12 +4,14 @@ use std::collections::HashMap;
 use std::env;
 use std::time::{Duration, Instant};
 
-use calloop::{EventLoop, LoopSignal, timer::{TimeoutAction, Timer}};
+use calloop::{
+    EventLoop, LoopSignal,
+    timer::{TimeoutAction, Timer},
+};
 use calloop_wayland_source::WaylandSource;
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
-    delegate_dispatch2,
-    delegate_registry,
+    delegate_dispatch2, delegate_registry,
     output::{OutputHandler, OutputState},
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
@@ -70,8 +72,7 @@ pub fn run(initial_query: &str) -> Result<(), String> {
     }
     let conn =
         Connection::connect_to_env().map_err(|e| format!("connecting to the compositor: {e}"))?;
-    let (globals, queue) =
-        registry_queue_init(&conn).map_err(|e| format!("registry init: {e}"))?;
+    let (globals, queue) = registry_queue_init(&conn).map_err(|e| format!("registry init: {e}"))?;
     let qh = queue.handle();
 
     let compositor_state =
@@ -106,10 +107,7 @@ pub fn run(initial_query: &str) -> Result<(), String> {
         EventLoop::try_new().map_err(|e| format!("event loop: {e}"))?;
     event_loop
         .handle()
-        .insert_source(
-            Timer::immediate(),
-            |_: Instant, _: &mut (), launcher: &mut Launcher| launcher.tick(),
-        )
+        .insert_source(Timer::immediate(), Launcher::on_timer_event)
         .map_err(|e| format!("timer source: {e}"))?;
 
     let mut launcher = Launcher {
@@ -173,6 +171,14 @@ impl Launcher {
 
     /// One animation tick. The timer reschedules itself for the launcher's
     /// whole (short) lifetime; idle ticks are a no-op without a redraw.
+    fn on_timer_event(
+        _deadline: Instant,
+        _metadata: &mut (),
+        launcher: &mut Launcher,
+    ) -> TimeoutAction {
+        launcher.tick()
+    }
+
     fn tick(&mut self) -> TimeoutAction {
         if !self.configured {
             // Never attach a buffer before the initial layer-shell configure.
@@ -185,7 +191,9 @@ impl Launcher {
             }
             return TimeoutAction::Drop;
         }
-        let moved = self.anim.settle_highlight(self.selected_row_y(), self.page());
+        let moved = self
+            .anim
+            .settle_highlight(self.selected_row_y(), self.page());
         if matches!(step, anim::Step::Fading) || moved {
             self.redraw();
         }
@@ -198,7 +206,9 @@ impl Launcher {
     }
 
     fn redraw(&mut self) {
-        let Some(layer) = self.layer.as_ref() else { return };
+        let Some(layer) = self.layer.as_ref() else {
+            return;
+        };
         let (w, h) = (self.width as i32, self.height as i32);
         let page = self.selected / draw::VISIBLE_ROWS * draw::VISIBLE_ROWS;
         let visible: Vec<usize> = self
@@ -213,15 +223,24 @@ impl Launcher {
                 .entry(i)
                 .or_insert_with(|| icons::load(self.apps[i].icon_name.as_deref().unwrap_or("")));
         }
-        let names: Vec<&str> = self.filtered.iter().map(|&i| self.apps[i].name.as_str()).collect();
+        let names: Vec<&str> = self
+            .filtered
+            .iter()
+            .map(|&i| self.apps[i].name.as_str())
+            .collect();
         let row_icons: Vec<Option<&crate::icons::Icon>> = visible
             .iter()
             .map(|&i| self.icon_cache.get(&i).and_then(|s| s.as_ref()))
             .collect();
         {
-            let Self { pool, text, query, selected, .. } = self;
-            let Ok((buffer, canvas)) =
-                pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888)
+            let Self {
+                pool,
+                text,
+                query,
+                selected,
+                ..
+            } = self;
+            let Ok((buffer, canvas)) = pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888)
             else {
                 return;
             };
@@ -318,13 +337,7 @@ impl CompositorHandler for Launcher {
     ) {
     }
 
-    fn frame(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        _: u32,
-    ) {
+    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {
         // No animation: frames are drawn on input and configure only.
     }
 
@@ -354,8 +367,7 @@ impl OutputHandler for Launcher {
 
     fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
     fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
-    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
-    }
+    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
 }
 
 impl LayerShellHandler for Launcher {
@@ -506,7 +518,9 @@ impl PointerHandler for Launcher {
         _: &wl_pointer::WlPointer,
         events: &[PointerEvent],
     ) {
-        let Some(layer) = self.layer.as_ref() else { return };
+        let Some(layer) = self.layer.as_ref() else {
+            return;
+        };
         let surface = layer.wl_surface().clone();
         for event in events {
             if event.surface != surface || self.anim.is_closing() {
@@ -533,9 +547,9 @@ impl PointerHandler for Launcher {
                         0
                     };
                     if steps != 0 {
-                        let target =
-                            (self.selected as i32 + steps).clamp(0, self.filtered.len() as i32 - 1)
-                                as usize;
+                        let target = (self.selected as i32 + steps)
+                            .clamp(0, self.filtered.len() as i32 - 1)
+                            as usize;
                         if target != self.selected {
                             self.selected = target;
                             self.redraw();
