@@ -20,7 +20,7 @@ const ATLAS_SIZE: i32 = 1024;
 /// `EGL_RENDERER` is not exposed by khronos-egl 6.
 const EGL_RENDERER: egl::Int = 0x3054;
 /// `EGL_PLATFORM_WAYLAND` is not exposed by khronos-egl 6.
-const EGL_PLATFORM_WAYLAND: egl::Enum = 0x31D0;
+const EGL_PLATFORM_WAYLAND: egl::Enum = 0x31D8;
 type Egl = egl::DynamicInstance<egl::EGL1_5>;
 
 const TEX_VS: &str = "
@@ -252,47 +252,28 @@ fn upload_rgba(gl: &gl::Context, atlas: &Atlas, x: i32, y: i32, rgba: &[u8], w: 
     }
 }
 
-/// The GPU renderer: owns the EGL display/context/surface and GL objects.
-pub struct Gpu {
-    egl: Egl,
+/// EGL display acquired before any surface exists.
+pub struct GpuDisplay {
+    egl: egl::DynamicInstance<egl::EGL1_5>,
     display: egl::Display,
-    surface: egl::Surface,
-    wl_window: WlEglSurface,
-    gl: gl::Context,
-    tex_program: gl::Program,
-    rect_program: gl::Program,
-    vbo: gl::Buffer,
-    atlas: Atlas,
-    glyph_slots: HashMap<char, (i32, i32)>,
-    icon_slots: HashMap<usize, (i32, i32)>,
-    width: i32,
-    height: i32,
     renderer: String,
 }
 
-impl Gpu {
-    /// Create an EGL/GLES2 renderer on a `wl_surface`. `Err` means the system
-    /// has no usable EGL and the caller should fall back to software.
-    pub fn new(
-        surface_id: ObjectId,
-        wl_display: *mut c_void,
-        width: i32,
-        height: i32,
-    ) -> Result<Self, String> {
+impl GpuDisplay {
+    /// Acquire the EGL display on the Wayland connection. `Err` or panic
+    /// means no usable EGL and the caller should fall back to software.
+    pub fn new(wl_display: *mut c_void) -> Result<Self, String> {
         if !wayland_egl::is_available() {
             return Err("libwayland-egl is not available".into());
         }
-        let wl_window = WlEglSurface::new(surface_id, width, height)
-            .map_err(|e| format!("EGL window: {e:?}"))?;
 
         // SAFETY: libEGL.so.1 stays loaded inside the returned instance.
         let lib = unsafe { libloading::Library::new("libEGL.so.1") }
             .map_err(|e| format!("loading libEGL.so.1: {e}"))?;
-        // SAFETY: an EGL implementation able to drive Wayland exposes EGL 1.4.
-        // EGL 1.5 is required for the Wayland platform extension; systems
-        // without it fall back to software rendering.
-        let egl: Egl = unsafe { egl::DynamicInstance::<egl::EGL1_5>::load_required_from(lib) }
-            .map_err(|e| format!("EGL 1.5 entry points: {e:?}"))?;
+        // SAFETY: an EGL implementation able to drive Wayland exposes EGL 1.5.
+        let egl: egl::DynamicInstance<egl::EGL1_5> =
+            unsafe { egl::DynamicInstance::<egl::EGL1_5>::load_required_from(lib) }
+                .map_err(|e| format!("EGL 1.5 entry points: {e:?}"))?;
         // SAFETY: wl_display is the live connection's display; the platform
         // extension routes EGL to it (the default display may not on NVIDIA).
         // The attrib list must be EGL_NONE-terminated — an empty slice is a
@@ -311,9 +292,29 @@ impl Gpu {
         .map_err(|e| format!("eglGetPlatformDisplay: {e:?}"))?;
         egl.initialize(display)
             .map_err(|e| format!("eglInitialize: {e:?}"))?;
-        egl.bind_api(egl::OPENGL_ES_API)
-            .map_err(|e| format!("binding GLES API: {e:?}"))?;
+        let renderer = egl.query_string(Some(display), EGL_RENDERER).map_or_else(
+            |_| "unknown GPU".to_owned(),
+            |r| r.to_string_lossy().into_owned(),
+        );
+        Ok(Self {
+            egl,
+            display,
+            renderer,
+        })
+    }
 
+    pub fn renderer_name(&self) -> &str {
+        &self.renderer
+    }
+
+    /// Create the GLES2 renderer bound to a `wl_surface`. Consumes the display
+    /// handles (they move into the renderer).
+    pub fn create_renderer(
+        self,
+        surface_id: ObjectId,
+        width: i32,
+        height: i32,
+    ) -> Result<Gpu, String> {
         let attrs: [egl::Int; 17] = [
             egl::SURFACE_TYPE,
             egl::WINDOW_BIT,
@@ -333,29 +334,40 @@ impl Gpu {
             0,
             egl::NONE,
         ];
+        // Config + context selection must precede wl_egl_window creation:
+        // NVIDIA's wayland platform reports zero configs once a window is
+        // attached to the display's surface.
         let mut configs = Vec::new();
-        egl.choose_config(display, &attrs, &mut configs)
+        self.egl
+            .choose_config(self.display, &attrs, &mut configs)
             .map_err(|e| format!("choosing EGL config: {e:?}"))?;
         let config = configs.into_iter().next().ok_or("no matching EGL config")?;
-        let context = egl
-            .create_context(display, config, None, &[])
+        let context = self
+            .egl
+            .create_context(self.display, config, None, &[])
             .map_err(|e| format!("creating EGL context: {e:?}"))?;
+        self.egl
+            .bind_api(egl::OPENGL_ES_API)
+            .map_err(|e| format!("binding GLES API: {e:?}"))?;
+        let wl_window = WlEglSurface::new(surface_id, width, height)
+            .map_err(|e| format!("EGL window: {e:?}"))?;
         // SAFETY: wl_window is a live wl_egl_window backing this surface.
         let surface = unsafe {
-            egl.create_window_surface(
-                display,
+            self.egl.create_window_surface(
+                self.display,
                 config,
                 wl_window.ptr() as egl::NativeWindowType,
                 None,
             )
         }
         .map_err(|e| format!("creating EGL window surface: {e:?}"))?;
-        egl.make_current(display, Some(surface), Some(surface), Some(context))
+        self.egl
+            .make_current(self.display, Some(surface), Some(surface), Some(context))
             .map_err(|e| format!("eglMakeCurrent: {e:?}"))?;
 
         // SAFETY: EGL context is current; the loader pulls GL pointers from it.
         let gl = unsafe {
-            glow::Context::from_loader_function(|name| match egl.get_proc_address(name) {
+            glow::Context::from_loader_function(|name| match self.egl.get_proc_address(name) {
                 Some(p) => p as *const c_void,
                 None => std::ptr::null(),
             })
@@ -370,14 +382,10 @@ impl Gpu {
             gl.blend_func(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
             gl.viewport(0, 0, width, height);
         }
-        let renderer = egl.query_string(Some(display), EGL_RENDERER).map_or_else(
-            |_| "unknown GPU".to_owned(),
-            |r| r.to_string_lossy().into_owned(),
-        );
 
-        Ok(Self {
-            egl,
-            display,
+        Ok(Gpu {
+            egl: self.egl,
+            display: self.display,
             surface,
             wl_window,
             gl,
@@ -389,14 +397,28 @@ impl Gpu {
             icon_slots: HashMap::new(),
             width,
             height,
-            renderer,
         })
     }
+}
 
-    pub fn renderer_name(&self) -> &str {
-        &self.renderer
-    }
+/// The GPU renderer: owns the EGL context/surface and GL objects.
+pub struct Gpu {
+    egl: Egl,
+    display: egl::Display,
+    surface: egl::Surface,
+    wl_window: WlEglSurface,
+    gl: gl::Context,
+    tex_program: gl::Program,
+    rect_program: gl::Program,
+    vbo: gl::Buffer,
+    atlas: Atlas,
+    glyph_slots: HashMap<char, (i32, i32)>,
+    icon_slots: HashMap<usize, (i32, i32)>,
+    width: i32,
+    height: i32,
+}
 
+impl Gpu {
     pub fn resize(&mut self, width: i32, height: i32) {
         self.width = width;
         self.height = height;

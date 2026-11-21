@@ -73,6 +73,63 @@ struct Launcher {
     outcome: Outcome,
 }
 
+/// Try to acquire the EGL display. Any failure or panic means software.
+fn acquire_gpu_display(conn: &wayland_client::Connection) -> Option<gpu::GpuDisplay> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        gpu::GpuDisplay::new(conn.backend().display_ptr().cast())
+    })) {
+        Ok(Ok(display)) => Some(display),
+        Ok(Err(e)) => {
+            eprintln!("wlaunch: GPU unavailable ({e}); using software rendering");
+            None
+        }
+        Err(p) => {
+            let msg = p
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| p.downcast_ref::<&'static str>().map(|s| (*s).to_owned()))
+                .unwrap_or_else(|| "unknown panic".into());
+            eprintln!("wlaunch: GPU init panicked ({msg}); using software rendering");
+            None
+        }
+    }
+}
+
+/// Create the GPU renderer on a `wl_surface`. Any failure or panic means
+/// software.
+fn create_render(
+    gpu_display: gpu::GpuDisplay,
+    surface_id: wayland_client::backend::ObjectId,
+    width: i32,
+    height: i32,
+) -> Render {
+    let renderer = gpu_display.renderer_name().to_owned();
+    let make = move || {
+        gpu_display
+            .create_renderer(surface_id, width, height)
+            .map(Box::new)
+    };
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(make)) {
+        Ok(Ok(gpu)) => {
+            eprintln!("wlaunch: GPU rendering active ({renderer})");
+            Render::Gpu(gpu)
+        }
+        Ok(Err(e)) => {
+            eprintln!("wlaunch: GPU unavailable ({e}); using software rendering");
+            Render::Shm
+        }
+        Err(p) => {
+            let msg = p
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| p.downcast_ref::<&'static str>().map(|s| (*s).to_owned()))
+                .unwrap_or_else(|| "unknown panic".into());
+            eprintln!("wlaunch: GPU renderer panicked ({msg}); using software rendering");
+            Render::Shm
+        }
+    }
+}
+
 pub fn run(initial_query: &str) -> Result<(), String> {
     if env::var_os("WAYLAND_DISPLAY").is_none() && env::var_os("WAYLAND_SOCKET").is_none() {
         return Err("not in a Wayland session: WAYLAND_DISPLAY is unset".into());
@@ -97,8 +154,22 @@ pub fn run(initial_query: &str) -> Result<(), String> {
     let text = font::Text::load()?;
     let filtered = apps::filter(&app_list, initial_query);
 
+    // NVIDIA's EGL needs the registry/compositor bound and dispatched before
+    // the platform display is created, or it exposes zero configs. The EGL
+    // display and renderer are also brought up before any layer-shell object
+    // exists on the connection, for the same reason.
+    conn.roundtrip().map_err(|e| format!("roundtrip: {e}"))?;
+    conn.roundtrip().map_err(|e| format!("roundtrip: {e}"))?;
+    let gpu_display = acquire_gpu_display(&conn);
+
     let surface = compositor_state.create_surface(&qh);
     let surface_id = surface.id();
+
+    let render = match gpu_display {
+        Some(display) => create_render(display, surface_id, draw::WIDTH, draw::HEIGHT),
+        None => Render::Shm,
+    };
+
     let layer = layer_shell.create_layer_surface(
         &qh,
         surface,
@@ -117,31 +188,6 @@ pub fn run(initial_query: &str) -> Result<(), String> {
         .handle()
         .insert_source(Timer::immediate(), Launcher::on_timer_event)
         .map_err(|e| format!("timer source: {e}"))?;
-
-    let render = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        gpu::Gpu::new(
-            surface_id,
-            conn.backend().display_ptr().cast(),
-            draw::WIDTH,
-            draw::HEIGHT,
-        )
-        .map(Box::new)
-    })) {
-        Ok(Ok(gpu)) => {
-            eprintln!("wlaunch: GPU rendering active ({})", gpu.renderer_name());
-            Render::Gpu(gpu)
-        }
-        Ok(Err(e)) => {
-            eprintln!("wlaunch: GPU unavailable ({e}); using software rendering");
-            Render::Shm
-        }
-        Err(_) => {
-            // NVIDIA's EGL can return NULL displays without an error, which
-            // makes khronos-egl panic internally; degrade to software.
-            eprintln!("wlaunch: GPU init panicked (driver bug); using software rendering");
-            Render::Shm
-        }
-    };
 
     let mut launcher = Launcher {
         registry_state: RegistryState::new(&globals),
