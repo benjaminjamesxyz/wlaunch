@@ -58,6 +58,12 @@ impl Text {
             .clone()
     }
 
+    pub fn measure(&mut self, s: &str) -> i32 {
+        s.chars()
+            .map(|ch| self.glyph(ch).0.advance_width as i32)
+            .sum()
+    }
+
     /// Draw `s` with its baseline at `y`; returns the x after the last glyph.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(

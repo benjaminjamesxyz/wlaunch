@@ -37,19 +37,30 @@ pub fn frame(
     // (square corners, mid-fade alphas) must go before painting.
     canvas.fill(0);
     rounded_fill(canvas, w, h, 0, 0, w, h, CORNER_RADIUS, BG);
-    let qx = text.draw(canvas, w, h, PAD, PAD + FONT_PX as i32, FG, query);
-    let cursor_w = 9;
-    rect(
-        canvas,
-        w,
-        h,
-        qx + 2,
-        PAD,
-        cursor_w,
-        FONT_PX as i32 + 6,
-        CURSOR,
-    );
+    let placeholder = "Search apps…";
+    let qx = if query.is_empty() {
+        text.draw(canvas, w, h, PAD, PAD + FONT_PX as i32, FG_DIM, placeholder);
+        PAD + text.measure(placeholder)
+    } else {
+        text.draw(canvas, w, h, PAD, PAD + FONT_PX as i32, FG, query)
+    };
+    if !query.is_empty() {
+        rect(canvas, w, h, qx + 2, PAD, 9, FONT_PX as i32 + 6, CURSOR);
+    }
+    let hint = format!("{} apps", names.len());
+    let hint_x = w - PAD - text.measure(&hint);
+    text.draw(canvas, w, h, hint_x, PAD + FONT_PX as i32, FG_DIM, &hint);
     rect(canvas, w, h, 0, PROMPT_H, w, 1, RULE);
+
+    if names.is_empty() {
+        let msg = if query.is_empty() {
+            "No applications found"
+        } else {
+            "No matches"
+        };
+        text.draw(canvas, w, h, PAD + 6, PROMPT_H + PAD + 8, FG_DIM, msg);
+        return;
+    }
 
     let page = selected / VISIBLE_ROWS * VISIBLE_ROWS;
     for (row, (name, icon)) in names.iter().zip(icons).skip(page).take(VISIBLE_ROWS).enumerate() {

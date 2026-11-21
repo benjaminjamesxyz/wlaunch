@@ -467,8 +467,10 @@ impl KeyboardHandler for Launcher {
         _: &QueueHandle<Self>,
         _: &wl_keyboard::WlKeyboard,
         _: u32,
-        _: KeyEvent,
+        event: KeyEvent,
     ) {
+        // Compositor-provided repeat info drives this; same handling as press.
+        self.on_key(event);
     }
 
     fn press_key(
@@ -517,6 +519,27 @@ impl PointerHandler for Launcher {
                     {
                         self.selected = row;
                         self.redraw();
+                    }
+                }
+                PointerEventKind::Axis { vertical, .. } => {
+                    if self.filtered.is_empty() || self.anim.is_closing() {
+                        continue;
+                    }
+                    let steps = if vertical.discrete != 0 {
+                        vertical.discrete
+                    } else if vertical.absolute.abs() > 5.0 {
+                        vertical.absolute.signum() as i32
+                    } else {
+                        0
+                    };
+                    if steps != 0 {
+                        let target =
+                            (self.selected as i32 + steps).clamp(0, self.filtered.len() as i32 - 1)
+                                as usize;
+                        if target != self.selected {
+                            self.selected = target;
+                            self.redraw();
+                        }
                     }
                 }
                 PointerEventKind::Press { button: 0x110, .. } => {
