@@ -1,4 +1,8 @@
-//! CPU frame composition for the launcher window.
+//! Frame layout shared by the GPU and software renderers.
+//!
+//! `build_frame` turns launcher state into a paint-op list; `render_shm`
+//! rasterizes it on the CPU and `gpu::Gpu::draw` on the GPU. Both consume
+//! the identical op list so layout can never drift between paths.
 
 use crate::font::Text;
 use crate::icons::{ICON_SIZE, Icon};
@@ -20,37 +24,106 @@ const SEL: [u8; 4] = [46, 88, 140, 255];
 const CURSOR: [u8; 4] = [120, 170, 240, 210];
 const RULE: [u8; 4] = [255, 255, 255, 28];
 
-/// Paint one complete frame: prompt line with block cursor, rule, app rows.
+/// One paint op; paint order in `Frame.ops` is back-to-front.
+#[derive(Debug)]
+pub enum Op<'a> {
+    RoundRect {
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        radius: i32,
+        color: [u8; 4],
+    },
+    Text {
+        x: i32,
+        y: i32,
+        color: [u8; 3],
+        s: String,
+    },
+    Icon {
+        x: i32,
+        y: i32,
+        icon: &'a Icon,
+        /// Stable per-application key for the renderer's icon atlas.
+        key: usize,
+    },
+}
+
+/// A fully laid-out frame; renderers own the actual rasterization.
+#[derive(Debug)]
+pub struct Frame<'a> {
+    pub w: i32,
+    pub h: i32,
+    pub ops: Vec<Op<'a>>,
+}
+
+/// Lay out the launcher UI into paint ops.
 #[allow(clippy::too_many_arguments)]
-pub fn frame(
-    canvas: &mut [u8],
+pub fn build_frame<'a>(
     text: &mut Text,
     query: &str,
     names: &[&str],
-    icons: &[Option<&Icon>],
+    icons: &'a [Option<&'a Icon>],
     selected: usize,
     highlight_y: i32,
     w: i32,
     h: i32,
-) {
-    // The canvas is a reused pool slot: stale pixels from earlier frames
-    // (square corners, mid-fade alphas) must go before painting.
-    canvas.fill(0);
-    rounded_fill(canvas, w, h, 0, 0, w, h, CORNER_RADIUS, BG);
+) -> Frame<'a> {
+    let mut ops = Vec::new();
+    ops.push(Op::RoundRect {
+        x: 0,
+        y: 0,
+        w,
+        h,
+        radius: CORNER_RADIUS,
+        color: BG,
+    });
+
     let placeholder = "Search apps…";
     let qx = if query.is_empty() {
-        text.draw(canvas, w, h, PAD, PAD + FONT_PX as i32, FG_DIM, placeholder);
+        ops.push(Op::Text {
+            x: PAD,
+            y: PAD + FONT_PX as i32,
+            color: FG_DIM,
+            s: placeholder.to_owned(),
+        });
         PAD + text.measure(placeholder)
     } else {
-        text.draw(canvas, w, h, PAD, PAD + FONT_PX as i32, FG, query)
+        ops.push(Op::Text {
+            x: PAD,
+            y: PAD + FONT_PX as i32,
+            color: FG,
+            s: query.to_owned(),
+        });
+        text.measure(query)
     };
     if !query.is_empty() {
-        rect(canvas, w, h, qx + 2, PAD, 9, FONT_PX as i32 + 6, CURSOR);
+        ops.push(Op::RoundRect {
+            x: qx + 2,
+            y: PAD,
+            w: 9,
+            h: FONT_PX as i32 + 6,
+            radius: 0,
+            color: CURSOR,
+        });
     }
     let hint = format!("{} apps", names.len());
     let hint_x = w - PAD - text.measure(&hint);
-    text.draw(canvas, w, h, hint_x, PAD + FONT_PX as i32, FG_DIM, &hint);
-    rect(canvas, w, h, 0, PROMPT_H, w, 1, RULE);
+    ops.push(Op::Text {
+        x: hint_x,
+        y: PAD + FONT_PX as i32,
+        color: FG_DIM,
+        s: hint,
+    });
+    ops.push(Op::RoundRect {
+        x: 0,
+        y: PROMPT_H,
+        w,
+        h: 1,
+        radius: 0,
+        color: RULE,
+    });
 
     if names.is_empty() {
         let msg = if query.is_empty() {
@@ -58,11 +131,37 @@ pub fn frame(
         } else {
             "No matches"
         };
-        text.draw(canvas, w, h, PAD + 6, PROMPT_H + PAD + 8, FG_DIM, msg);
-        return;
+        ops.push(Op::Text {
+            x: PAD + 6,
+            y: PROMPT_H + PAD + 8,
+            color: FG_DIM,
+            s: msg.to_owned(),
+        });
+        return Frame { w, h, ops };
     }
 
+    ops.push(Op::RoundRect {
+        x: 4,
+        y: highlight_y,
+        w: w - 8,
+        h: ROW_H,
+        radius: SEL_RADIUS,
+        color: SEL,
+    });
+
     let page = selected / VISIBLE_ROWS * VISIBLE_ROWS;
+    push_rows(&mut ops, names, icons, selected, page);
+    Frame { w, h, ops }
+}
+
+/// Emit the visible list rows onto the current page.
+fn push_rows<'a>(
+    ops: &mut Vec<Op<'a>>,
+    names: &[&str],
+    icons: &'a [Option<&'a Icon>],
+    selected: usize,
+    page: usize,
+) {
     for (row, (name, icon)) in names
         .iter()
         .zip(icons)
@@ -70,37 +169,54 @@ pub fn frame(
         .take(VISIBLE_ROWS)
         .enumerate()
     {
-        let y = PROMPT_H + PAD + row as i32 * ROW_H;
+        let row_y = PROMPT_H + PAD + row as i32 * ROW_H;
         let idx = page + row;
-        if idx == selected {
-            rounded_fill(canvas, w, h, 4, highlight_y, w - 8, ROW_H, SEL_RADIUS, SEL);
-        }
         let mut text_x = PAD + 6;
         if let Some(icon) = icon {
-            blit_rgba(
-                canvas,
-                w,
-                h,
-                PAD + 6,
-                y + (ROW_H - icon.height as i32) / 2,
+            ops.push(Op::Icon {
+                x: PAD + 6,
+                y: row_y + (ROW_H - icon.height as i32) / 2,
                 icon,
-            );
+                key: idx,
+            });
             text_x += ICON_SIZE as i32 + 8;
         }
-        text.draw_row(
-            canvas,
-            w,
-            h,
-            text_x,
-            y,
-            if idx == selected { FG } else { FG_DIM },
-            name,
-        );
+        ops.push(Op::Text {
+            x: text_x,
+            y: row_y,
+            color: if idx == selected { FG } else { FG_DIM },
+            s: (*name).to_owned(),
+        });
+    }
+}
+
+/// Software interpretation of a frame onto a premultiplied ARGB8888 canvas.
+pub fn render_shm(canvas: &mut [u8], text: &mut Text, frame: &Frame<'_>) {
+    let (w, h) = (frame.w, frame.h);
+    canvas.fill(0);
+    for op in &frame.ops {
+        match op {
+            Op::RoundRect {
+                x,
+                y,
+                w: rw,
+                h: rh,
+                radius,
+                color,
+            } => {
+                rounded_fill(canvas, w, h, *x, *y, *rw, *rh, *radius, *color);
+            }
+            Op::Text { x, y, color, s } => {
+                text.draw(canvas, w, h, *x, *y, *color, s);
+            }
+            Op::Icon { x, y, icon, key: _ } => {
+                blit_rgba(canvas, w, h, *x, *y, icon);
+            }
+        }
     }
 }
 
 /// Blend one straight-alpha RGBA image into the premultiplied canvas.
-#[allow(clippy::too_many_arguments)]
 pub fn blit_rgba(canvas: &mut [u8], w: i32, h: i32, x: i32, y: i32, icon: &Icon) {
     let gw = icon.width as i32;
     for gy in 0..icon.height as i32 {

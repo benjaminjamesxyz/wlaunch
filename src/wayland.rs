@@ -30,16 +30,22 @@ use smithay_client_toolkit::{
     shm::{Shm, ShmHandler, slot::SlotPool},
 };
 use wayland_client::{
-    Connection, QueueHandle,
+    Connection, Proxy, QueueHandle,
     globals::registry_queue_init,
     protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
 };
 
-use crate::{anim, apps, draw, font, icons};
+use crate::{anim, apps, draw, font, gpu, icons};
 
 enum Outcome {
     Cancel,
     Launch(usize),
+}
+
+/// Active rasterization path; GPU by default, software as fallback.
+enum Render {
+    Shm,
+    Gpu(Box<gpu::Gpu>),
 }
 
 struct Launcher {
@@ -49,6 +55,7 @@ struct Launcher {
     shm: Shm,
     pool: SlotPool,
     icon_cache: HashMap<usize, Option<crate::icons::Icon>>,
+    render: Render,
     anim: anim::Animation,
     layer: Option<LayerSurface>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
@@ -91,6 +98,7 @@ pub fn run(initial_query: &str) -> Result<(), String> {
     let filtered = apps::filter(&app_list, initial_query);
 
     let surface = compositor_state.create_surface(&qh);
+    let surface_id = surface.id();
     let layer = layer_shell.create_layer_surface(
         &qh,
         surface,
@@ -110,6 +118,31 @@ pub fn run(initial_query: &str) -> Result<(), String> {
         .insert_source(Timer::immediate(), Launcher::on_timer_event)
         .map_err(|e| format!("timer source: {e}"))?;
 
+    let render = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        gpu::Gpu::new(
+            surface_id,
+            conn.backend().display_ptr().cast(),
+            draw::WIDTH,
+            draw::HEIGHT,
+        )
+        .map(Box::new)
+    })) {
+        Ok(Ok(gpu)) => {
+            eprintln!("wlaunch: GPU rendering active ({})", gpu.renderer_name());
+            Render::Gpu(gpu)
+        }
+        Ok(Err(e)) => {
+            eprintln!("wlaunch: GPU unavailable ({e}); using software rendering");
+            Render::Shm
+        }
+        Err(_) => {
+            // NVIDIA's EGL can return NULL displays without an error, which
+            // makes khronos-egl panic internally; degrade to software.
+            eprintln!("wlaunch: GPU init panicked (driver bug); using software rendering");
+            Render::Shm
+        }
+    };
+
     let mut launcher = Launcher {
         registry_state: RegistryState::new(&globals),
         output_state: OutputState::new(&globals, &qh),
@@ -117,6 +150,7 @@ pub fn run(initial_query: &str) -> Result<(), String> {
         shm,
         pool,
         icon_cache: HashMap::new(),
+        render,
         anim: anim::Animation::new(Instant::now(), (draw::PROMPT_H + draw::PAD) as f32),
         layer: Some(layer),
         keyboard: None,
@@ -232,34 +266,68 @@ impl Launcher {
             .iter()
             .map(|&i| self.icon_cache.get(&i).and_then(|s| s.as_ref()))
             .collect();
-        {
-            let Self {
-                pool,
-                text,
-                query,
-                selected,
-                ..
-            } = self;
-            let Ok((buffer, canvas)) = pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888)
-            else {
-                return;
-            };
-            draw::frame(
-                canvas,
+        let highlight_y = self.anim.highlight_y.round() as i32;
+        let window_alpha = (self.anim.alpha * 255.0).round() as u8;
+        let frame = {
+            let Self { text, query, .. } = self;
+            draw::build_frame(
                 text,
                 query,
                 &names,
                 &row_icons,
-                *selected,
-                self.anim.highlight_y.round() as i32,
+                self.selected,
+                highlight_y,
                 w,
                 h,
-            );
-            draw::apply_window_alpha(canvas, (self.anim.alpha * 255.0).round() as u8);
-            layer.set_margin(-self.anim.offset.round() as i32, 0, 0, 0);
+            )
+        };
+        let layer = layer.clone();
+
+        let margin = -self.anim.offset.round() as i32;
+        let paint_shm = |pool: &mut SlotPool,
+                         layer: &LayerSurface,
+                         text: &mut font::Text,
+                         frame: &draw::Frame<'_>| {
+            let Ok((buffer, canvas)) = pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888)
+            else {
+                return;
+            };
+            draw::render_shm(canvas, text, frame);
+            draw::apply_window_alpha(canvas, window_alpha);
+            layer.set_margin(margin, 0, 0, 0);
             layer.wl_surface().damage_buffer(0, 0, w, h);
             if buffer.attach_to(layer.wl_surface()).is_ok() {
                 layer.commit();
+            }
+        };
+
+        // The GPU path is panic-contained: NVIDIA's EGL can return NULL
+        // displays without an error, which makes khronos-egl panic.
+        let gpu = std::mem::replace(&mut self.render, Render::Shm);
+        let mut gpu = match gpu {
+            Render::Gpu(gpu) => gpu,
+            Render::Shm => {
+                paint_shm(&mut self.pool, &layer, &mut self.text, &frame);
+                return;
+            }
+        };
+        let text = &mut self.text;
+        let outcome =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| gpu.draw(text, &frame)));
+        match outcome {
+            Ok(Ok(())) => self.render = Render::Gpu(gpu),
+            Ok(Err(e)) => {
+                eprintln!("wlaunch: GPU rendering failed ({e}); using software");
+                paint_shm(&mut self.pool, &layer, text, &frame);
+            }
+            Err(p) => {
+                let msg = p
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| p.downcast_ref::<&'static str>().map(|s| (*s).to_owned()))
+                    .unwrap_or_else(|| "unknown panic".into());
+                eprintln!("wlaunch: GPU rendering panicked ({msg}); using software");
+                paint_shm(&mut self.pool, &layer, text, &frame);
             }
         }
     }
@@ -395,6 +463,9 @@ impl LayerShellHandler for Launcher {
             self.width = w;
             self.height = h;
             let _ = self.pool.resize((w * h * 4) as usize);
+            if let Render::Gpu(gpu) = &mut self.render {
+                gpu.resize(w as i32, h as i32);
+            }
         }
         self.redraw();
     }

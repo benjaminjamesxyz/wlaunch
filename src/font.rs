@@ -24,7 +24,6 @@ const BANNED: &[&str] = &["italic", "bold", "oblique", "light", "thin"];
 pub struct Text {
     font: Font,
     size: f32,
-    ascent: i32,
     glyphs: HashMap<char, (Metrics, Vec<u8>)>,
 }
 
@@ -43,13 +42,9 @@ impl Text {
         )
         .map_err(|e| format!("parsing {}: {e}", path.display()))?;
         let size = crate::draw::FONT_PX;
-        let ascent = font
-            .horizontal_line_metrics(size)
-            .map_or(size as i32, |m| m.ascent as i32);
         Ok(Self {
             font,
             size,
-            ascent,
             glyphs: HashMap::new(),
         })
     }
@@ -67,6 +62,32 @@ impl Text {
             .sum()
     }
 
+    /// Iterate a string's glyphs with a baseline at `y`, emitting draw info
+    /// per glyph. Both renderers share this so layout cannot drift.
+    /// Returns the pen x after the string.
+    pub fn for_each_glyph(
+        &mut self,
+        x: i32,
+        y: i32,
+        s: &str,
+        max_x: i32,
+        mut emit: impl FnMut(i32, i32, char, &Metrics, &[u8]),
+    ) -> i32 {
+        let mut pen = x;
+        for ch in s.chars() {
+            let (metrics, bitmap) = self.glyph(ch);
+            if ch != ' ' && metrics.width > 0 {
+                let top = y - metrics.ymin - metrics.height as i32;
+                emit(pen + metrics.xmin, top, ch, &metrics, &bitmap);
+            }
+            pen += metrics.advance_width as i32;
+            if pen > max_x {
+                break;
+            }
+        }
+        pen
+    }
+
     /// Draw `s` with its baseline at `y`; returns the x after the last glyph.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
@@ -79,45 +100,19 @@ impl Text {
         color: [u8; 3],
         s: &str,
     ) -> i32 {
-        let mut pen = x;
-        for ch in s.chars() {
-            let (metrics, bitmap) = self.glyph(ch);
-            if ch != ' ' && metrics.width > 0 {
-                let top = y - metrics.ymin - metrics.height as i32;
-                blit(
-                    canvas,
-                    w,
-                    h,
-                    pen + metrics.xmin,
-                    top,
-                    &bitmap,
-                    metrics.width,
-                    metrics.height,
-                    color,
-                );
-            }
-            pen += metrics.advance_width as i32;
-            if pen > w {
-                break;
-            }
-        }
-        pen
-    }
-
-    /// Draw `s` vertically centered inside a `ROW_H` row starting at `row_y`.
-    #[allow(clippy::too_many_arguments)]
-    pub fn draw_row(
-        &mut self,
-        canvas: &mut [u8],
-        w: i32,
-        h: i32,
-        x: i32,
-        row_y: i32,
-        color: [u8; 3],
-        s: &str,
-    ) -> i32 {
-        let baseline = row_y + i32::midpoint(crate::draw::ROW_H, self.ascent);
-        self.draw(canvas, w, h, x, baseline, color, s)
+        self.for_each_glyph(x, y, s, w, |gx, top, _ch, metrics, bitmap| {
+            blit(
+                canvas,
+                w,
+                h,
+                gx,
+                top,
+                bitmap,
+                metrics.width,
+                metrics.height,
+                color,
+            );
+        })
     }
 }
 

@@ -46,12 +46,24 @@ bind = SUPER, D, exec, wlaunch
 ## How it works
 
 - `src/wayland.rs` — SCT-based session: wlr-layer-shell overlay surface with
-  exclusive keyboard focus, wl_shm slot-pool buffers, calloop event loop.
+  exclusive keyboard focus, calloop event loop, and render-strategy
+  selection.
+- `src/gpu.rs` — default renderer: EGL/GLES2 on the Wayland platform
+  (`eglGetPlatformDisplayEXT` + `wl_egl_window`, loaded at runtime so
+  `libEGL.so.1`/`libwayland-egl` are not link-time dependencies). Rounded
+  rects are signed-distance shapes (GPU AA), text/icons come from a packed
+  atlas, and each frame is one streamed quad batch + swap.
+  GPU init is panic-contained: any failure (including driver bugs) falls
+  back automatically to the `wl_shm` software path — zero visual
+  difference, just a one-line notice on stderr.
+- `src/draw.rs` — frame layout shared by both renderers: the launcher state
+  becomes a paint-op list (`build_frame`), interpreted either by
+  `render_shm` (CPU blitters) or `gpu.rs`.
 - `src/apps.rs` — scans `$XDG_DATA_HOME`/`$XDG_DATA_DIRS` `applications/`
   dirs for `.desktop` files (first entry per desktop-ID wins), strips `Exec`
   field codes, dedupes, filters.
-- `src/font.rs` — finds a system font (preferred-family scoring) and
-  rasterizes glyphs with fontdue.
+- `src/font.rs` — finds a system font (fontconfig `fc-match`, scan
+  fallback) and rasterizes glyphs with fontdue.
 - `src/icons.rs` — resolves freedesktop icon names via `freedesktop-icons`
   and decodes/downscales to 24 px RGBA (PNG-backed themes; SVG skipped).
 - `src/draw.rs` — composes frames into premultiplied ARGB8888 pixels.
