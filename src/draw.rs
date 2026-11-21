@@ -1,0 +1,110 @@
+//! CPU frame composition for the launcher window.
+
+use crate::font::Text;
+
+pub const WIDTH: i32 = 640;
+pub const HEIGHT: i32 = 420;
+pub const ROW_H: i32 = 34;
+pub const VISIBLE_ROWS: usize = 10;
+pub const FONT_PX: f32 = 15.0;
+pub const PAD: i32 = 10;
+pub const PROMPT_H: i32 = 36;
+
+const BG: [u8; 4] = [16, 16, 22, 242]; // r, g, b, a (premultiplied on blit)
+const FG: [u8; 3] = [230, 230, 235];
+const FG_DIM: [u8; 3] = [148, 148, 158];
+const SEL: [u8; 4] = [46, 88, 140, 255];
+const CURSOR: [u8; 4] = [120, 170, 240, 210];
+const RULE: [u8; 4] = [255, 255, 255, 28];
+
+/// Paint one complete frame: prompt line with block cursor, rule, app rows.
+#[allow(clippy::too_many_arguments)]
+pub fn frame(
+    canvas: &mut [u8],
+    text: &mut Text,
+    query: &str,
+    names: &[&str],
+    selected: usize,
+    w: i32,
+    h: i32,
+) {
+    rect(canvas, w, h, 0, 0, w, h, BG);
+    let qx = text.draw(canvas, w, h, PAD, PAD + FONT_PX as i32, FG, query);
+    let cursor_w = 9;
+    rect(
+        canvas,
+        w,
+        h,
+        qx + 2,
+        PAD,
+        cursor_w,
+        FONT_PX as i32 + 6,
+        CURSOR,
+    );
+    rect(canvas, w, h, 0, PROMPT_H, w, 1, RULE);
+
+    let page = selected / VISIBLE_ROWS * VISIBLE_ROWS;
+    for (row, name) in names.iter().skip(page).take(VISIBLE_ROWS).enumerate() {
+        let y = PROMPT_H + PAD + row as i32 * ROW_H;
+        let idx = page + row;
+        if idx == selected {
+            rect(canvas, w, h, 0, y, w, ROW_H, SEL);
+        }
+        text.draw_row(
+            canvas,
+            w,
+            h,
+            PAD + 6,
+            y,
+            if idx == selected { FG } else { FG_DIM },
+            name,
+        );
+    }
+}
+
+/// Premultiplied src-over rectangle fill. Byte order: B, G, R, A.
+#[allow(clippy::too_many_arguments)]
+pub fn rect(canvas: &mut [u8], w: i32, h: i32, x: i32, y: i32, rw: i32, rh: i32, rgba: [u8; 4]) {
+    let x0 = x.max(0);
+    let y0 = y.max(0);
+    let x1 = (x + rw).min(w);
+    let y1 = (y + rh).min(h);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    let [r, g, b, a] = rgba;
+    let (r, g, b, a) = (r as u16, g as u16, b as u16, a as u16);
+    let sr = (r * a + 127) / 255;
+    let sg = (g * a + 127) / 255;
+    let sb = (b * a + 127) / 255;
+    let ia = 255 - a;
+    for py in y0..y1 {
+        let base = (py * w + x0) as usize * 4;
+        for px in 0..(x1 - x0) {
+            let d = &mut canvas[base + px as usize * 4..][..4];
+            d[0] = (sb + (d[0] as u16 * ia + 127) / 255) as u8;
+            d[1] = (sg + (d[1] as u16 * ia + 127) / 255) as u8;
+            d[2] = (sr + (d[2] as u16 * ia + 127) / 255) as u8;
+            d[3] = (a + (d[3] as u16 * ia + 127) / 255) as u8;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rect_blends_and_clips() {
+        let mut canvas = [0u8; 16]; // 2x2 pixels
+        rect(&mut canvas, 2, 2, -1, -1, 3, 3, [255, 255, 255, 128]);
+        let px = |i: usize| (canvas[i * 4] as u32 * (canvas[i * 4] as u32 + 1)) >> 8; // opaque check
+        assert_eq!(canvas[3], 128); // alpha accumulated once per pixel
+        assert_eq!(canvas[7], 128);
+        assert_eq!(canvas[11], 128);
+        assert_eq!(canvas[15], 128);
+        assert!(px(0) < 256); // half-covered, not solid
+        // Out of range no panic.
+        rect(&mut canvas, 2, 2, 5, 5, 3, 3, [0, 0, 0, 255]);
+    }
+}

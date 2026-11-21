@@ -1,0 +1,18 @@
+mod apps;
+mod draw;
+mod font;
+mod wayland;
+
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    // Optional pre-filter, e.g. `wlaunch fire`.
+    let query = std::env::args().nth(1).unwrap_or_default();
+    match wayland::run(&query) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("wlaunch: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}

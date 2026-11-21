@@ -1,0 +1,468 @@
+//! Direct Wayland session: wlr-layer-shell surface, seat input, shm rendering.
+
+use std::env;
+use std::time::Duration;
+
+use calloop::{EventLoop, LoopSignal};
+use calloop_wayland_source::WaylandSource;
+use smithay_client_toolkit::{
+    compositor::{CompositorHandler, CompositorState},
+    delegate_dispatch2,
+    delegate_registry,
+    output::{OutputHandler, OutputState},
+    registry::{ProvidesRegistryState, RegistryState},
+    registry_handlers,
+    seat::{
+        Capability, SeatHandler, SeatState,
+        keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers},
+        pointer::{PointerEvent, PointerEventKind, PointerHandler},
+    },
+    shell::{
+        WaylandSurface,
+        wlr_layer::{
+            KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface,
+            LayerSurfaceConfigure,
+        },
+    },
+    shm::{Shm, ShmHandler, slot::SlotPool},
+};
+use wayland_client::{
+    Connection, QueueHandle,
+    globals::registry_queue_init,
+    protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
+};
+
+use crate::{apps, draw, font};
+
+enum Outcome {
+    Cancel,
+    Launch(usize),
+}
+
+struct Launcher {
+    registry_state: RegistryState,
+    output_state: OutputState,
+    seat_state: SeatState,
+    shm: Shm,
+    pool: SlotPool,
+    layer: Option<LayerSurface>,
+    keyboard: Option<wl_keyboard::WlKeyboard>,
+    pointer: Option<wl_pointer::WlPointer>,
+    apps: Vec<apps::App>,
+    filtered: Vec<usize>,
+    query: String,
+    selected: usize,
+    modifiers: Modifiers,
+    text: font::Text,
+    width: u32,
+    height: u32,
+    exit: Option<LoopSignal>,
+    outcome: Outcome,
+}
+
+pub fn run(initial_query: &str) -> Result<(), String> {
+    if env::var_os("WAYLAND_DISPLAY").is_none() && env::var_os("WAYLAND_SOCKET").is_none() {
+        return Err("not in a Wayland session: WAYLAND_DISPLAY is unset".into());
+    }
+    let conn =
+        Connection::connect_to_env().map_err(|e| format!("connecting to the compositor: {e}"))?;
+    let (globals, queue) =
+        registry_queue_init(&conn).map_err(|e| format!("registry init: {e}"))?;
+    let qh = queue.handle();
+
+    let compositor_state =
+        CompositorState::bind(&globals, &qh).map_err(|e| format!("wl_compositor: {e}"))?;
+    let layer_shell = LayerShell::bind(&globals, &qh)
+        .map_err(|_| "compositor lacks wlr-layer-shell — is this a Wayland session?")?;
+    let shm = Shm::bind(&globals, &qh).map_err(|e| format!("wl_shm: {e}"))?;
+    let pool = SlotPool::new((draw::WIDTH * draw::HEIGHT * 4) as usize, &shm)
+        .map_err(|e| format!("shm pool: {e}"))?;
+
+    let app_list = apps::scan();
+    if app_list.is_empty() {
+        return Err("no .desktop applications found".into());
+    }
+    let text = font::Text::load()?;
+    let filtered = apps::filter(&app_list, initial_query);
+
+    let surface = compositor_state.create_surface(&qh);
+    let layer = layer_shell.create_layer_surface(
+        &qh,
+        surface,
+        Layer::Overlay,
+        Some("wlaunch"),
+        None, // compositor picks the output; cursor's monitor is its usual choice
+    );
+    layer.set_size(draw::WIDTH as u32, draw::HEIGHT as u32);
+    layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+    layer.commit();
+
+    let mut launcher = Launcher {
+        registry_state: RegistryState::new(&globals),
+        output_state: OutputState::new(&globals, &qh),
+        seat_state: SeatState::new(&globals, &qh),
+        shm,
+        pool,
+        layer: Some(layer),
+        keyboard: None,
+        pointer: None,
+        apps: app_list,
+        filtered,
+        query: initial_query.to_owned(),
+        selected: 0,
+        modifiers: Modifiers::default(),
+        text,
+        width: draw::WIDTH as u32,
+        height: draw::HEIGHT as u32,
+        exit: None,
+        outcome: Outcome::Cancel,
+    };
+
+    let mut event_loop: EventLoop<Launcher> =
+        EventLoop::try_new().map_err(|e| format!("event loop: {e}"))?;
+    launcher.exit = Some(event_loop.get_signal());
+    WaylandSource::new(conn, queue)
+        .insert(event_loop.handle())
+        .map_err(|e| format!("wayland source: {e}"))?;
+    event_loop
+        .run(None::<Duration>, &mut launcher, |_| {})
+        .map_err(|e| format!("event loop run: {e}"))?;
+
+    match launcher.outcome {
+        Outcome::Launch(i) => {
+            let app = &launcher.apps[i];
+            apps::launch(app).map_err(|e| format!("launching {}: {e}", app.name))
+        }
+        Outcome::Cancel => Ok(()),
+    }
+}
+
+impl Launcher {
+    fn finish(&mut self, outcome: Outcome) {
+        self.outcome = outcome;
+        if let Some(exit) = &self.exit {
+            exit.stop();
+        }
+    }
+
+    fn refilter(&mut self) {
+        self.filtered = apps::filter(&self.apps, &self.query);
+        self.selected = 0;
+    }
+
+    fn redraw(&mut self) {
+        let Some(layer) = self.layer.as_ref() else { return };
+        let (w, h) = (self.width as i32, self.height as i32);
+        let names: Vec<&str> = self.filtered.iter().map(|&i| self.apps[i].name.as_str()).collect();
+        {
+            let Self { pool, text, query, selected, .. } = self;
+            let Ok((buffer, canvas)) =
+                pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888)
+            else {
+                return;
+            };
+            draw::frame(canvas, text, query, &names, *selected, w, h);
+            layer.wl_surface().damage_buffer(0, 0, w, h);
+            if buffer.attach_to(layer.wl_surface()).is_ok() {
+                layer.commit();
+            }
+        }
+    }
+
+    fn row_at(&self, y: f64) -> Option<usize> {
+        let y = y as i32 - (draw::PROMPT_H + draw::PAD);
+        if y < 0 {
+            return None;
+        }
+        let row = (y / draw::ROW_H) as usize;
+        if row >= draw::VISIBLE_ROWS {
+            return None;
+        }
+        let abs = self.selected / draw::VISIBLE_ROWS * draw::VISIBLE_ROWS + row;
+        (abs < self.filtered.len()).then_some(abs)
+    }
+
+    fn on_key(&mut self, event: KeyEvent) {
+        match event.keysym {
+            Keysym::Escape => self.finish(Outcome::Cancel),
+            Keysym::Return => {
+                if let Some(&i) = self.filtered.get(self.selected) {
+                    self.finish(Outcome::Launch(i));
+                }
+            }
+            Keysym::Down => {
+                if self.selected + 1 < self.filtered.len() {
+                    self.selected += 1;
+                    self.redraw();
+                }
+            }
+            Keysym::Up => {
+                self.selected = self.selected.saturating_sub(1);
+                self.redraw();
+            }
+            Keysym::BackSpace => {
+                if self.query.pop().is_some() {
+                    self.refilter();
+                    self.redraw();
+                }
+            }
+            _ => {
+                if self.modifiers.ctrl || self.modifiers.alt || self.modifiers.logo {
+                    return;
+                }
+                if let Some(s) = event.utf8 {
+                    self.query.push_str(&s);
+                    self.refilter();
+                    self.redraw();
+                }
+            }
+        }
+    }
+}
+
+impl CompositorHandler for Launcher {
+    fn scale_factor_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: i32,
+    ) {
+    }
+
+    fn transform_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: wl_output::Transform,
+    ) {
+    }
+
+    fn frame(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: u32,
+    ) {
+        // No animation: frames are drawn on input and configure only.
+    }
+
+    fn surface_enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: &wl_output::WlOutput,
+    ) {
+    }
+
+    fn surface_leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: &wl_output::WlOutput,
+    ) {
+    }
+}
+
+impl OutputHandler for Launcher {
+    fn output_state(&mut self) -> &mut OutputState {
+        &mut self.output_state
+    }
+
+    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
+    }
+}
+
+impl LayerShellHandler for Launcher {
+    fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
+        if self.layer.as_ref() == Some(layer) {
+            self.finish(Outcome::Cancel);
+        }
+    }
+
+    fn configure(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        layer: &LayerSurface,
+        configure: LayerSurfaceConfigure,
+        _: u32,
+    ) {
+        if self.layer.as_ref() != Some(layer) {
+            return;
+        }
+        let w = configure.new_size.0.max(draw::WIDTH as u32);
+        let h = configure.new_size.1.max(draw::HEIGHT as u32);
+        if (w, h) != (self.width, self.height) {
+            self.width = w;
+            self.height = h;
+            let _ = self.pool.resize((w * h * 4) as usize);
+        }
+        self.redraw();
+    }
+}
+
+impl SeatHandler for Launcher {
+    fn seat_state(&mut self) -> &mut SeatState {
+        &mut self.seat_state
+    }
+
+    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+
+    fn new_capability(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        seat: wl_seat::WlSeat,
+        capability: Capability,
+    ) {
+        if capability == Capability::Keyboard && self.keyboard.is_none() {
+            self.keyboard = self.seat_state.get_keyboard(qh, &seat, None).ok();
+        }
+        if capability == Capability::Pointer && self.pointer.is_none() {
+            self.pointer = self.seat_state.get_pointer(qh, &seat).ok();
+        }
+    }
+
+    fn remove_capability(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: wl_seat::WlSeat,
+        capability: Capability,
+    ) {
+        if capability == Capability::Keyboard {
+            self.keyboard.take();
+        }
+        if capability == Capability::Pointer {
+            self.pointer.take();
+        }
+    }
+
+    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+}
+
+impl KeyboardHandler for Launcher {
+    fn enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: &wl_surface::WlSurface,
+        _: u32,
+        _: &[u32],
+        _: &[Keysym],
+    ) {
+    }
+
+    fn leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: &wl_surface::WlSurface,
+        _: u32,
+    ) {
+    }
+
+    fn release_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        _: KeyEvent,
+    ) {
+    }
+
+    fn repeat_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        _: KeyEvent,
+    ) {
+    }
+
+    fn press_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        event: KeyEvent,
+    ) {
+        self.on_key(event);
+    }
+
+    fn update_modifiers(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        modifiers: Modifiers,
+        _: smithay_client_toolkit::seat::keyboard::RawModifiers,
+        _: u32,
+    ) {
+        self.modifiers = modifiers;
+    }
+}
+
+impl PointerHandler for Launcher {
+    fn pointer_frame(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_pointer::WlPointer,
+        events: &[PointerEvent],
+    ) {
+        let Some(layer) = self.layer.as_ref() else { return };
+        let surface = layer.wl_surface().clone();
+        for event in events {
+            if event.surface != surface {
+                continue;
+            }
+            match event.kind {
+                PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                    if let Some(row) = self.row_at(event.position.1)
+                        && self.selected != row
+                    {
+                        self.selected = row;
+                        self.redraw();
+                    }
+                }
+                PointerEventKind::Press { button: 0x110, .. } => {
+                    if let Some(row) = self.row_at(event.position.1) {
+                        self.finish(Outcome::Launch(row));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+impl ShmHandler for Launcher {
+    fn shm_state(&mut self) -> &mut Shm {
+        &mut self.shm
+    }
+}
+
+delegate_registry!(Launcher);
+
+impl ProvidesRegistryState for Launcher {
+    fn registry(&mut self) -> &mut RegistryState {
+        &mut self.registry_state
+    }
+    registry_handlers![OutputState, SeatState];
+}
+
+delegate_dispatch2!(Launcher);

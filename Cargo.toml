@@ -1,0 +1,12 @@
+[package]
+name = "wlaunch"
+version = "0.1.0"
+edition = "2024"
+description = "Universal Wayland app launcher — layer-shell, no toolkit"
+
+[dependencies]
+calloop = "0.14"
+calloop-wayland-source = "0.4"
+fontdue = "0.9"
+smithay-client-toolkit = "0.21"
+wayland-client = "0.31"
