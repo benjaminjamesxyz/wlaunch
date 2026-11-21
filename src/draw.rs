@@ -143,40 +143,48 @@ pub fn rounded_fill(
     let [r, g, b, a] = rgba;
     let (fr, fg, fb, fa) = (r as f32, g as f32, b as f32, a as f32);
     let rr = radius as f32;
-    for corner_x in [x, x + rw - radius] {
-        for corner_y in [y, y + rh - radius] {
-            // circle center at pixel-center coordinates
-            let cx = corner_x as f32 - 0.5 + rr;
-            let cy = corner_y as f32 - 0.5 + rr;
-            for py in corner_y..corner_y + radius {
-                if py < 0 || py >= h {
+    // Circle centers tangent to the panel edges, sampled at pixel centers.
+    // corner_x/y are block origins; the center offset differs per side.
+    let centers = [
+        (x, y, x as f32 + rr - 0.5, y as f32 + rr - 0.5),
+        (x + rw - radius, y, x as f32 + rw as f32 - rr - 0.5, y as f32 + rr - 0.5),
+        (x, y + rh - radius, x as f32 + rr - 0.5, y as f32 + rh as f32 - rr - 0.5),
+        (
+            x + rw - radius,
+            y + rh - radius,
+            x as f32 + rw as f32 - rr - 0.5,
+            y as f32 + rh as f32 - rr - 0.5,
+        ),
+    ];
+    for (corner_x, corner_y, cx, cy) in centers {
+        for py in corner_y..corner_y + radius {
+            if py < 0 || py >= h {
+                continue;
+            }
+            let dy = py as f32 - cy;
+            for px in corner_x..corner_x + radius {
+                if px < 0 || px >= w {
                     continue;
                 }
-                let dy = py as f32 - cy;
-                for px in corner_x..corner_x + radius {
-                    if px < 0 || px >= w {
-                        continue;
-                    }
-                    let dx = px as f32 - cx;
-                    let coverage = (rr - dx.hypot(dy) + 0.5).clamp(0.0, 1.0);
-                    if coverage <= 0.0 {
-                        continue;
-                    }
-                    let sa = (coverage * fa).round() as u16;
-                    if sa == 0 {
-                        continue;
-                    }
-                    let sr = (fr * coverage * fa / 255.0).round() as u16;
-                    let sg = (fg * coverage * fa / 255.0).round() as u16;
-                    let sb = (fb * coverage * fa / 255.0).round() as u16;
-                    let idx = ((py * w + px) * 4) as usize;
-                    let d = &mut canvas[idx..idx + 4];
-                    let ia = 255 - sa;
-                    d[0] = (sb + (d[0] as u16 * ia + 127) / 255) as u8;
-                    d[1] = (sg + (d[1] as u16 * ia + 127) / 255) as u8;
-                    d[2] = (sr + (d[2] as u16 * ia + 127) / 255) as u8;
-                    d[3] = (sa + (d[3] as u16 * ia + 127) / 255) as u8;
+                let dx = px as f32 - cx;
+                let coverage = (rr - dx.hypot(dy) + 0.5).clamp(0.0, 1.0);
+                if coverage <= 0.0 {
+                    continue;
                 }
+                let sa = (coverage * fa).round() as u16;
+                if sa == 0 {
+                    continue;
+                }
+                let sr = (fr * coverage * fa / 255.0).round() as u16;
+                let sg = (fg * coverage * fa / 255.0).round() as u16;
+                let sb = (fb * coverage * fa / 255.0).round() as u16;
+                let idx = ((py * w + px) * 4) as usize;
+                let d = &mut canvas[idx..idx + 4];
+                let ia = 255 - sa;
+                d[0] = (sb + (d[0] as u16 * ia + 127) / 255) as u8;
+                d[1] = (sg + (d[1] as u16 * ia + 127) / 255) as u8;
+                d[2] = (sr + (d[2] as u16 * ia + 127) / 255) as u8;
+                d[3] = (sa + (d[3] as u16 * ia + 127) / 255) as u8;
             }
         }
     }
@@ -233,6 +241,13 @@ mod tests {
         // the arc itself is partially covered (anti-aliased)
         let arc = alpha_at(7, 0);
         assert!(arc > 0 && arc < 255, "arc pixel should be partial, got {arc}");
+        // mirrored top-right corner: same shape, tangent to the right edge
+        assert_eq!(alpha_at(w - 1, 0), 0, "outer right corner must be empty");
+        assert_eq!(alpha_at(w - 4, 0), 0);
+        let arc_r = alpha_at(w - 7, 0);
+        assert!(arc_r > 0 && arc_r < 255, "right arc pixel partial, got {arc_r}");
+        // below the tangent row the corner is fully opaque
+        assert_eq!(alpha_at(w - 10, 2), 255);
         // leftmost visibly painted pixel per corner row moves outward
         let mut last = r + 2;
         for py in 0..r {
