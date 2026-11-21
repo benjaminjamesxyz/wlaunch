@@ -141,8 +141,10 @@ pub fn rounded_fill(
     for py in y0..y1 {
         let edge_dy = (py - y).min(y + rh - 1 - py);
         let inset = if edge_dy < radius {
-            let dx = (radius * radius - edge_dy * edge_dy) as f32;
-            radius - dx.sqrt().round() as i32
+            // Corner circle center sits `radius` inside the edge; measure
+            // from it, not from the edge row.
+            let from_center = radius - edge_dy;
+            radius - ((radius * radius - from_center * from_center) as f32).sqrt().round() as i32
         } else {
             0
         };
@@ -183,6 +185,36 @@ mod tests {
     use super::*;
     use crate::icons::Icon;
 
+    /// A rounded corner is a quarter circle: top row fully inset, inset
+    /// monotonically shrinking to ~0 at the corner's inner edge.
+    #[test]
+    fn rounded_fill_corner_is_convex() {
+        let (w, h, r) = (40, 40, 10);
+        let mut canvas = vec![0u8; (w * h * 4) as usize];
+        rounded_fill(&mut canvas, w, h, 0, 0, w, h, r, [255, 255, 255, 255]);
+        let alpha_at = |px: i32, py: i32| canvas[((py * w + px) * 4 + 3) as usize];
+        // top row: painted only in the middle (inset == r on both sides)
+        assert_eq!(alpha_at(0, 0), 0);
+        assert_eq!(alpha_at(r - 1, 0), 0);
+        assert!(alpha_at(w / 2, 0) > 0);
+        // one row above the corner's inner edge: nearly full width
+        assert!(alpha_at(1, r - 1) > 0, "row just inside corner should start near x=0");
+        // monotonic: leftmost painted pixel of each corner row moves out
+        let mut last = r + 1;
+        for py in 0..r {
+            let mut first = None;
+            for px in 0..w {
+                if alpha_at(px, py) > 0 {
+                    first = Some(px);
+                    break;
+                }
+            }
+            let first = first.expect("every row paints something");
+            assert!(first <= last, "corner inset must shrink downward");
+            last = first;
+        }
+    }
+
     #[test]
     fn rect_blends_and_clips() {
         let mut canvas = [0u8; 16]; // 2x2 pixels
@@ -199,7 +231,7 @@ mod tests {
 
     #[test]
     fn blit_rgba_blends_alpha_and_clips() {
-        let mut canvas = vec![0u8; 2 * 4 * 4]; // 2x2
+        let mut canvas = vec![0u8; 2 * 4 * 4]; // 2x2 pixels
         let icon = Icon {
             width: 2,
             height: 1,
