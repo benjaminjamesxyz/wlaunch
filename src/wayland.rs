@@ -103,7 +103,6 @@ fn create_render(
     width: i32,
     height: i32,
 ) -> Render {
-    let renderer = gpu_display.renderer_name().to_owned();
     let make = move || {
         gpu_display
             .create_renderer(surface_id, width, height)
@@ -111,7 +110,7 @@ fn create_render(
     };
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(make)) {
         Ok(Ok(gpu)) => {
-            eprintln!("wlaunch: GPU rendering active ({renderer})");
+            eprintln!("wlaunch: GPU rendering active ({})", gpu.renderer_name());
             Render::Gpu(gpu)
         }
         Ok(Err(e)) => {

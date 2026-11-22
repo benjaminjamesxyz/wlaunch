@@ -17,8 +17,6 @@ use crate::draw::{Frame, Op};
 use crate::font::Text;
 
 const ATLAS_SIZE: i32 = 1024;
-/// `EGL_RENDERER` is not exposed by khronos-egl 6.
-const EGL_RENDERER: egl::Int = 0x3054;
 /// `EGL_PLATFORM_WAYLAND` is not exposed by khronos-egl 6.
 const EGL_PLATFORM_WAYLAND: egl::Enum = 0x31D8;
 type Egl = egl::DynamicInstance<egl::EGL1_5>;
@@ -50,8 +48,10 @@ void main() {
 const RECT_VS: &str = "
 attribute vec2 a_pos;
 uniform vec2 u_size;
+varying vec2 v_pos;
 void main() {
     gl_Position = vec4(a_pos.x / u_size.x * 2.0 - 1.0, 1.0 - a_pos.y / u_size.y * 2.0, 0.0, 1.0);
+    v_pos = a_pos;
 }
 ";
 
@@ -60,6 +60,7 @@ precision mediump float;
 uniform vec4 u_rect;
 uniform float u_radius;
 uniform vec4 u_color;
+varying vec2 v_pos;
 void main() {
     vec2 center = u_rect.xy + u_rect.zw * 0.5;
     vec2 half = u_rect.zw * 0.5 - vec2(u_radius);
@@ -154,14 +155,20 @@ fn push_tex_quad(
     color: [u8; 3],
 ) {
     let (x, y, w, h) = (x as f32, y as f32, w as f32, h as f32);
-    let (ax, ay) = (ax as f32, ay as f32);
+    // UVs are atlas-pixel slots; normalize into 0..1 sampler space.
+    let (ux, uy, uw, uh) = (
+        ax as f32 / ATLAS_SIZE as f32,
+        ay as f32 / ATLAS_SIZE as f32,
+        w / ATLAS_SIZE as f32,
+        h / ATLAS_SIZE as f32,
+    );
     let verts = [
-        (x, y, ax, ay),
-        (x + w, y, ax + w, ay),
-        (x, y + h, ax, ay + h),
-        (x + w, y, ax + w, ay),
-        (x + w, y + h, ax + w, ay + h),
-        (x, y + h, ax, ay + h),
+        (x, y, ux, uy),
+        (x + w, y, ux + uw, uy),
+        (x, y + h, ux, uy + uh),
+        (x + w, y, ux + uw, uy),
+        (x + w, y + h, ux + uw, uy + uh),
+        (x, y + h, ux, uy + uh),
     ];
     for (vx, vy, ux, uy) in verts {
         batch.extend_from_slice(&[
@@ -256,7 +263,6 @@ fn upload_rgba(gl: &gl::Context, atlas: &Atlas, x: i32, y: i32, rgba: &[u8], w: 
 pub struct GpuDisplay {
     egl: egl::DynamicInstance<egl::EGL1_5>,
     display: egl::Display,
-    renderer: String,
 }
 
 impl GpuDisplay {
@@ -292,19 +298,7 @@ impl GpuDisplay {
         .map_err(|e| format!("eglGetPlatformDisplay: {e:?}"))?;
         egl.initialize(display)
             .map_err(|e| format!("eglInitialize: {e:?}"))?;
-        let renderer = egl.query_string(Some(display), EGL_RENDERER).map_or_else(
-            |_| "unknown GPU".to_owned(),
-            |r| r.to_string_lossy().into_owned(),
-        );
-        Ok(Self {
-            egl,
-            display,
-            renderer,
-        })
-    }
-
-    pub fn renderer_name(&self) -> &str {
-        &self.renderer
+        Ok(Self { egl, display })
     }
 
     /// Create the GLES2 renderer bound to a `wl_surface`. Consumes the display
@@ -337,14 +331,16 @@ impl GpuDisplay {
         // Config + context selection must precede wl_egl_window creation:
         // NVIDIA's wayland platform reports zero configs once a window is
         // attached to the display's surface.
-        let mut configs = Vec::new();
+        // Pre-allocate: an empty Vec means a NULL buffer to EGL, and
+        // khronos-egl then only returns the count without filling configs.
+        let mut configs = Vec::with_capacity(64);
         self.egl
             .choose_config(self.display, &attrs, &mut configs)
             .map_err(|e| format!("choosing EGL config: {e:?}"))?;
         let config = configs.into_iter().next().ok_or("no matching EGL config")?;
         let context = self
             .egl
-            .create_context(self.display, config, None, &[])
+            .create_context(self.display, config, None, &[0x3098, 2, egl::NONE])
             .map_err(|e| format!("creating EGL context: {e:?}"))?;
         self.egl
             .bind_api(egl::OPENGL_ES_API)
@@ -382,6 +378,8 @@ impl GpuDisplay {
             gl.blend_func(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
             gl.viewport(0, 0, width, height);
         }
+        // SAFETY: a current GLES context is required, established above.
+        let renderer = unsafe { gl.get_parameter_string(gl::RENDERER) };
 
         Ok(Gpu {
             egl: self.egl,
@@ -397,6 +395,7 @@ impl GpuDisplay {
             icon_slots: HashMap::new(),
             width,
             height,
+            renderer,
         })
     }
 }
@@ -416,9 +415,14 @@ pub struct Gpu {
     icon_slots: HashMap<usize, (i32, i32)>,
     width: i32,
     height: i32,
+    renderer: String,
 }
 
 impl Gpu {
+    pub fn renderer_name(&self) -> &str {
+        &self.renderer
+    }
+
     pub fn resize(&mut self, width: i32, height: i32) {
         self.width = width;
         self.height = height;

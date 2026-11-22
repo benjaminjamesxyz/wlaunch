@@ -71,11 +71,7 @@ impl Animation {
             Phase::Closing { start, from } => {
                 let t = ease_out(now.duration_since(start).as_secs_f32() / CLOSE.as_secs_f32());
                 self.alpha = from * (1.0 - t);
-                if t >= 1.0 {
-                    Step::Done
-                } else {
-                    Step::Fading
-                }
+                if t >= 1.0 { Step::Done } else { Step::Fading }
             }
             Phase::Open => Step::Settling,
         }

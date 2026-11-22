@@ -2,6 +2,7 @@
 
 pub const ICON_SIZE: u32 = 24;
 
+#[derive(Debug)]
 pub struct Icon {
     pub width: u32,
     pub height: u32,
