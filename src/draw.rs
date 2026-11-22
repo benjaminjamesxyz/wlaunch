@@ -183,7 +183,8 @@ fn push_rows<'a>(
         }
         ops.push(Op::Text {
             x: text_x,
-            y: row_y,
+            // Text ops carry a baseline; center it in the row like draw_row did.
+            y: row_y + ROW_H / 2 + FONT_PX as i32 / 2,
             color: if idx == selected { FG } else { FG_DIM },
             s: (*name).to_owned(),
         });
