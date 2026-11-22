@@ -250,11 +250,10 @@ fn create_render(
     }
 }
 
-/// `WLAUNCH_SOFTWARE=1` skips EGL entirely; also the benchmark's software arm.
+/// EGL/GLES2 is opt-in via `WLAUNCH_GPU=1`; software is the default path:
+/// fastest cold start (~50 ms vs ~120–160 ms) and a fraction of the RSS.
 fn acquire_display_benched(conn: &Connection, bench: &mut Bench) -> Option<gpu::GpuDisplay> {
-    if env::var_os("WLAUNCH_SOFTWARE").is_some() {
-        return None;
-    }
+    env::var_os("WLAUNCH_GPU")?;
     let t = Bench::active().then(Instant::now);
     let display = acquire_gpu_display(conn);
     bench.egl_init_us = t.map_or(0, |t| t.elapsed().as_micros() as u64);
