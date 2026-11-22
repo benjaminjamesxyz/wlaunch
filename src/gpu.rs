@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::os::raw::c_void;
+use std::time::Instant;
 
 use glow::{self as gl, HasContext};
 use khronos_egl as egl;
@@ -396,6 +397,7 @@ impl GpuDisplay {
             width,
             height,
             renderer,
+            cpu_us: 0,
         })
     }
 }
@@ -416,6 +418,8 @@ pub struct Gpu {
     width: i32,
     height: i32,
     renderer: String,
+    /// CPU-side GL command cost of the last draw, excluding swap wait.
+    pub cpu_us: u64,
 }
 
 impl Gpu {
@@ -432,6 +436,7 @@ impl Gpu {
 
     /// Composite one frame and swap. `Err` marks the GPU path unusable.
     pub fn draw(&mut self, text: &mut Text, frame: &Frame<'_>) -> Result<(), String> {
+        let t_cpu = Instant::now();
         unsafe {
             self.gl.clear_color(0.0, 0.0, 0.0, 0.0);
             self.gl.clear(gl::COLOR_BUFFER_BIT);
@@ -441,6 +446,7 @@ impl Gpu {
         }
         self.draw_rects(frame);
         self.draw_text_icons(text, frame);
+        self.cpu_us = t_cpu.elapsed().as_micros() as u64;
         self.egl
             .swap_buffers(self.display, self.surface)
             .map_err(|e| format!("eglSwapBuffers: {e:?}"))

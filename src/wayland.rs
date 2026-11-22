@@ -42,6 +42,126 @@ enum Outcome {
     Launch(usize),
 }
 
+/// Env-gated (`WLAUNCH_BENCH=1`) timing accumulation; inert otherwise.
+#[derive(Default)]
+struct Bench {
+    t0: Option<Instant>,
+    scan_us: u64,
+    first_frame: Option<u64>,
+    frames: u32,
+    frame_min_us: u64,
+    frame_max_us: u64,
+    frame_total_us: u64,
+    build_total_us: u64,
+    key_ts: Option<Instant>,
+    key_min_us: u64,
+    key_max_us: u64,
+    key_total_us: u64,
+    keys: u32,
+    /// GPU-only: CPU-side GL cost per frame, excluding swap wait.
+    gpu_cpu_total_us: u64,
+    gpu_cpu_max_us: u64,
+    egl_init_us: u64,
+    renderer_init_us: u64,
+}
+
+impl Bench {
+    fn active() -> bool {
+        env::var_os("WLAUNCH_BENCH").is_some()
+    }
+
+    fn frame(&mut self, build_us: u64, total_us: u64) {
+        self.frames += 1;
+        if self.first_frame.is_none() {
+            self.first_frame = self.t0.map(|t| t.elapsed().as_micros() as u64);
+        }
+        self.frame_min_us = if self.frames == 1 {
+            total_us
+        } else {
+            self.frame_min_us.min(total_us)
+        };
+        self.frame_max_us = self.frame_max_us.max(total_us);
+        self.frame_total_us += total_us;
+        self.build_total_us += build_us;
+    }
+
+    fn key(&mut self) {
+        self.key_ts = Some(Instant::now());
+    }
+
+    /// Fold the pending keystroke→frame latency into the next render.
+    fn fold_key(&mut self) {
+        if let Some(t) = self.key_ts.take() {
+            let us = t.elapsed().as_micros() as u64;
+            self.keys += 1;
+            self.key_min_us = if self.keys == 1 {
+                us
+            } else {
+                self.key_min_us.min(us)
+            };
+            self.key_max_us = self.key_max_us.max(us);
+            self.key_total_us += us;
+        }
+    }
+
+    fn gpu_cpu(&mut self, us: u64) {
+        self.gpu_cpu_total_us += us;
+        self.gpu_cpu_max_us = self.gpu_cpu_max_us.max(us);
+    }
+
+    fn report(&self) {
+        let avg = if self.frames > 0 {
+            self.frame_total_us / u64::from(self.frames)
+        } else {
+            0
+        };
+        let kavg = if self.keys > 0 {
+            self.key_total_us / u64::from(self.keys)
+        } else {
+            0
+        };
+        let peak_kb = std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|s| {
+                s.lines().find(|l| l.starts_with("VmHWM:")).and_then(|l| {
+                    l.split_whitespace()
+                        .nth(1)
+                        .and_then(|v| v.parse::<u64>().ok())
+                })
+            })
+            .unwrap_or(0);
+        eprintln!(
+            "wlaunch bench: scan={:.2}ms startup={:.2}ms frames={} frame[min/avg/max]={:.2}/{:.2}/{:.2}ms build_share={:.2}ms keys={} key->frame[min/avg/max]={:.2}/{:.2}/{:.2}ms peak_rss={:.1}MiB",
+            self.scan_us as f64 / 1000.0,
+            self.first_frame.unwrap_or(0) as f64 / 1000.0,
+            self.frames,
+            self.frame_min_us as f64 / 1000.0,
+            avg as f64 / 1000.0,
+            self.frame_max_us as f64 / 1000.0,
+            self.build_total_us as f64 / 1000.0,
+            self.keys,
+            self.key_min_us as f64 / 1000.0,
+            kavg as f64 / 1000.0,
+            self.key_max_us as f64 / 1000.0,
+            peak_kb as f64 / 1024.0,
+        );
+        if self.gpu_cpu_total_us > 0 {
+            eprintln!(
+                "wlaunch bench: gpu_cpu[avg/max]={:.2}/{:.2}ms (swap_wait≈frame_total−gpu_cpu)",
+                self.gpu_cpu_total_us as f64 / u64::from(self.frames).max(1) as f64 / 1000.0,
+                self.gpu_cpu_max_us as f64 / 1000.0,
+            );
+        }
+        if self.egl_init_us > 0 || self.renderer_init_us > 0 {
+            eprintln!(
+                "wlaunch bench: init[egl display/context={:.2}ms renderer/shaders={:.2}ms]",
+                self.egl_init_us as f64 / 1000.0,
+                self.renderer_init_us as f64 / 1000.0,
+            );
+        }
+    }
+}
+
 /// Active rasterization path; GPU by default, software as fallback.
 enum Render {
     Shm,
@@ -71,6 +191,7 @@ struct Launcher {
     height: u32,
     exit: Option<LoopSignal>,
     outcome: Outcome,
+    bench: Bench,
 }
 
 /// Try to acquire the EGL display. Any failure or panic means software.
@@ -129,7 +250,22 @@ fn create_render(
     }
 }
 
+/// `WLAUNCH_SOFTWARE=1` skips EGL entirely; also the benchmark's software arm.
+fn acquire_display_benched(conn: &Connection, bench: &mut Bench) -> Option<gpu::GpuDisplay> {
+    if env::var_os("WLAUNCH_SOFTWARE").is_some() {
+        return None;
+    }
+    let t = Bench::active().then(Instant::now);
+    let display = acquire_gpu_display(conn);
+    bench.egl_init_us = t.map_or(0, |t| t.elapsed().as_micros() as u64);
+    display
+}
+
 pub fn run(initial_query: &str) -> Result<(), String> {
+    let mut bench = Bench::default();
+    if Bench::active() {
+        bench.t0 = Some(Instant::now());
+    }
     if env::var_os("WAYLAND_DISPLAY").is_none() && env::var_os("WAYLAND_SOCKET").is_none() {
         return Err("not in a Wayland session: WAYLAND_DISPLAY is unset".into());
     }
@@ -146,7 +282,9 @@ pub fn run(initial_query: &str) -> Result<(), String> {
     let pool = SlotPool::new((draw::WIDTH * draw::HEIGHT * 4) as usize, &shm)
         .map_err(|e| format!("shm pool: {e}"))?;
 
+    let t_scan = Bench::active().then(Instant::now);
     let app_list = apps::scan();
+    bench.scan_us = t_scan.map_or(0, |t| t.elapsed().as_micros() as u64);
     if app_list.is_empty() {
         return Err("no .desktop applications found".into());
     }
@@ -159,15 +297,17 @@ pub fn run(initial_query: &str) -> Result<(), String> {
     // exists on the connection, for the same reason.
     conn.roundtrip().map_err(|e| format!("roundtrip: {e}"))?;
     conn.roundtrip().map_err(|e| format!("roundtrip: {e}"))?;
-    let gpu_display = acquire_gpu_display(&conn);
+    let gpu_display = acquire_display_benched(&conn, &mut bench);
 
     let surface = compositor_state.create_surface(&qh);
     let surface_id = surface.id();
 
+    let t_render = Bench::active().then(Instant::now);
     let render = match gpu_display {
         Some(display) => create_render(display, surface_id, draw::WIDTH, draw::HEIGHT),
         None => Render::Shm,
     };
+    bench.renderer_init_us = t_render.map_or(0, |t| t.elapsed().as_micros() as u64);
 
     let layer = layer_shell.create_layer_surface(
         &qh,
@@ -211,6 +351,7 @@ pub fn run(initial_query: &str) -> Result<(), String> {
         height: draw::HEIGHT as u32,
         exit: None,
         outcome: Outcome::Cancel,
+        bench,
     };
 
     launcher.exit = Some(event_loop.get_signal());
@@ -223,10 +364,14 @@ pub fn run(initial_query: &str) -> Result<(), String> {
 
     match launcher.outcome {
         Outcome::Launch(i) => {
+            launcher.bench.report();
             let app = &launcher.apps[i];
             apps::launch(app).map_err(|e| format!("launching {}: {e}", app.name))
         }
-        Outcome::Cancel => Ok(()),
+        Outcome::Cancel => {
+            launcher.bench.report();
+            Ok(())
+        }
     }
 }
 
@@ -313,6 +458,8 @@ impl Launcher {
             .collect();
         let highlight_y = self.anim.highlight_y.round() as i32;
         let window_alpha = (self.anim.alpha * 255.0).round() as u8;
+        self.bench.fold_key();
+        let t_build = Bench::active().then(Instant::now);
         let frame = {
             let Self { text, query, .. } = self;
             draw::build_frame(
@@ -326,6 +473,8 @@ impl Launcher {
                 h,
             )
         };
+        let build_us = t_build.map_or(0, |t| t.elapsed().as_micros() as u64);
+        let t_draw = Bench::active().then(Instant::now);
         let layer = layer.clone();
 
         let margin = -self.anim.offset.round() as i32;
@@ -353,12 +502,21 @@ impl Launcher {
             Render::Gpu(gpu) => gpu,
             Render::Shm => {
                 paint_shm(&mut self.pool, &layer, &mut self.text, &frame);
+                if Bench::active() {
+                    let total = t_draw.map_or(0, |t| t.elapsed().as_micros() as u64);
+                    self.bench.frame(build_us, total);
+                }
                 return;
             }
         };
         let text = &mut self.text;
         let outcome =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| gpu.draw(text, &frame)));
+        if Bench::active() {
+            let total = t_draw.map_or(0, |t| t.elapsed().as_micros() as u64);
+            self.bench.frame(build_us, total);
+            self.bench.gpu_cpu(gpu.cpu_us);
+        }
         match outcome {
             Ok(Ok(())) => self.render = Render::Gpu(gpu),
             Ok(Err(e)) => {
@@ -393,6 +551,9 @@ impl Launcher {
     fn on_key(&mut self, event: KeyEvent) {
         if self.anim.is_closing() {
             return;
+        }
+        if Bench::active() {
+            self.bench.key();
         }
         match event.keysym {
             Keysym::Escape => self.finish(Outcome::Cancel),
