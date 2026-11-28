@@ -354,20 +354,21 @@ impl Launcher {
             .copied()
             .collect();
         for &i in &visible {
-            self.icon_cache
-                .entry(i)
-                .or_insert_with(|| icons::load(self.apps[i].icon_name.as_deref().unwrap_or("")));
+            self.icon_cache.entry(i).or_insert_with(|| {
+                icons::load(
+                    self.apps[i].icon_name.as_deref().unwrap_or(""),
+                    crate::icons::ICON_SIZE,
+                )
+            });
         }
-        let names: Vec<&str> = self
-            .filtered
+        let rows: Vec<draw::Row> = visible
             .iter()
-            .map(|&i| self.apps[i].name.as_str())
+            .map(|&i| draw::Row {
+                name: self.apps[i].name.as_str(),
+                icon: self.icon_cache.get(&i).and_then(|s| s.as_ref()),
+                key: i,
+            })
             .collect();
-        let row_icons: Vec<Option<&crate::icons::Icon>> = visible
-            .iter()
-            .map(|&i| self.icon_cache.get(&i).and_then(|s| s.as_ref()))
-            .collect();
-        let highlight_y = self.anim.highlight_y.round() as i32;
         let window_alpha = (self.anim.alpha * 255.0).round() as u8;
         self.bench.fold_key();
         let t_build = Bench::active().then(Instant::now);
@@ -376,12 +377,11 @@ impl Launcher {
             draw::build_frame(
                 text,
                 query,
-                &names,
-                &row_icons,
-                self.selected,
-                highlight_y,
-                w,
-                h,
+                self.filtered.len(),
+                &rows,
+                self.selected - page,
+                self.anim.highlight_y,
+                draw::View { w, h, scale: 1 },
             )
         };
         let build_us = t_build.map_or(0, |t| t.elapsed().as_micros() as u64);
@@ -393,12 +393,12 @@ impl Launcher {
                          layer: &LayerSurface,
                          text: &mut font::Text,
                          frame: &draw::Frame<'_>| {
-            let Ok((buffer, canvas)) = pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888)
-            else {
+            let Ok((buffer, px)) = pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else {
                 return;
             };
-            draw::render_shm(canvas, text, frame);
-            draw::apply_window_alpha(canvas, window_alpha);
+            let mut canvas = crate::canvas::Canvas::new(px, w, h);
+            draw::render_shm(&mut canvas, text, frame);
+            canvas.fade(window_alpha);
             layer.set_margin(margin, 0, 0, 0);
             layer.wl_surface().damage_buffer(0, 0, w, h);
             if buffer.attach_to(layer.wl_surface()).is_ok() {

@@ -1,5 +1,6 @@
 //! System font discovery and glyph rasterization via fontdue.
 
+use crate::canvas::Canvas;
 use fontdue::{Font, FontSettings, Metrics};
 use std::collections::HashMap;
 use std::env;
@@ -23,7 +24,8 @@ const BANNED: &[&str] = &["italic", "bold", "oblique", "light", "thin"];
 
 pub struct Text {
     font: Font,
-    size: f32,
+    /// Buffer px per logical px; the font size is `draw::FONT_PX * scale`.
+    scale: i32,
     glyphs: HashMap<char, (Metrics, Vec<u8>)>,
 }
 
@@ -41,19 +43,32 @@ impl Text {
             },
         )
         .map_err(|e| format!("parsing {}: {e}", path.display()))?;
-        let size = crate::draw::FONT_PX;
+        let scale = 1;
         Ok(Self {
             font,
-            size,
+            scale,
             glyphs: HashMap::new(),
         })
     }
 
-    fn glyph(&mut self, ch: char) -> (Metrics, Vec<u8>) {
-        self.glyphs
-            .entry(ch)
-            .or_insert_with(|| self.font.rasterize(ch, self.size))
-            .clone()
+    /// Drops the glyph cache only when the scale changed.
+    // Not called until the scale-plumbing slice lands.
+    #[allow(dead_code)]
+    pub fn set_scale(&mut self, scale: i32) {
+        if scale != self.scale {
+            self.scale = scale;
+            self.glyphs.clear();
+        }
+    }
+
+    fn glyph(&mut self, ch: char) -> &(Metrics, Vec<u8>) {
+        let Self {
+            font,
+            glyphs,
+            scale,
+        } = self;
+        let size = crate::draw::FONT_PX * *scale as f32;
+        glyphs.entry(ch).or_insert_with(|| font.rasterize(ch, size))
     }
 
     pub fn measure(&mut self, s: &str) -> i32 {
@@ -78,7 +93,7 @@ impl Text {
             let (metrics, bitmap) = self.glyph(ch);
             if ch != ' ' && metrics.width > 0 {
                 let top = y - metrics.ymin - metrics.height as i32;
-                emit(pen + metrics.xmin, top, ch, &metrics, &bitmap);
+                emit(pen + metrics.xmin, top, ch, metrics, bitmap);
             }
             pen += metrics.advance_width as i32;
             if pen > max_x {
@@ -89,29 +104,9 @@ impl Text {
     }
 
     /// Draw `s` with its baseline at `y`; returns the x after the last glyph.
-    #[allow(clippy::too_many_arguments)]
-    pub fn draw(
-        &mut self,
-        canvas: &mut [u8],
-        w: i32,
-        h: i32,
-        x: i32,
-        y: i32,
-        color: [u8; 3],
-        s: &str,
-    ) -> i32 {
-        self.for_each_glyph(x, y, s, w, |gx, top, _ch, metrics, bitmap| {
-            blit(
-                canvas,
-                w,
-                h,
-                gx,
-                top,
-                bitmap,
-                metrics.width,
-                metrics.height,
-                color,
-            );
+    pub fn draw(&mut self, canvas: &mut Canvas, x: i32, y: i32, color: [u8; 3], s: &str) -> i32 {
+        self.for_each_glyph(x, y, s, canvas.w(), |gx, top, _ch, metrics, bitmap| {
+            canvas.glyph(gx, top, bitmap, metrics.width, metrics.height, color);
         })
     }
 }
@@ -195,67 +190,22 @@ fn collect_fonts(dir: &Path, out: &mut Vec<(u32, PathBuf)>) {
     }
 }
 
-/// Blend one coverage-alpha glyph into a premultiplied ARGB8888 canvas.
-/// Canvas byte order (little-endian Argb8888): B, G, R, A.
-#[allow(clippy::too_many_arguments)]
-fn blit(
-    canvas: &mut [u8],
-    w: i32,
-    h: i32,
-    x: i32,
-    y: i32,
-    bitmap: &[u8],
-    gw: usize,
-    gh: usize,
-    color: [u8; 3],
-) {
-    let gw = gw as i32;
-    for gy in 0..gh as i32 {
-        let py = y + gy;
-        if py < 0 || py >= h {
-            continue;
-        }
-        for gx in 0..gw {
-            let px = x + gx;
-            if px < 0 || px >= w {
-                continue;
-            }
-            let coverage = bitmap[(gy * gw + gx) as usize] as u16;
-            if coverage == 0 {
-                continue;
-            }
-            let idx = ((py * w + px) * 4) as usize;
-            let d = &mut canvas[idx..idx + 4];
-            let sa = coverage;
-            let sr = (color[0] as u16 * sa + 127) / 255;
-            let sg = (color[1] as u16 * sa + 127) / 255;
-            let sb = (color[2] as u16 * sa + 127) / 255;
-            let ia = 255 - sa;
-            d[0] = (sb + (d[0] as u16 * ia + 127) / 255) as u8;
-            d[1] = (sg + (d[1] as u16 * ia + 127) / 255) as u8;
-            d[2] = (sr + (d[2] as u16 * ia + 127) / 255) as u8;
-            d[3] = (sa + (d[3] as u16 * ia + 127) / 255) as u8;
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn blit_full_coverage_replaces_color() {
-        let mut canvas = [0u8; 16]; // four pixels; blit covers the first two
-        blit(&mut canvas, 4, 1, 0, 0, &[255, 255], 2, 1, [10, 20, 30]);
-        assert_eq!(&canvas[..4], &[30, 20, 10, 255]);
-        assert_eq!(&canvas[4..8], &[30, 20, 10, 255]);
-        assert!(canvas[8..].iter().all(|&b| b == 0)); // untouched
-    }
-
-    #[test]
-    fn blit_clips_out_of_bounds() {
-        let mut canvas = [0u8; 8];
-        blit(&mut canvas, 2, 1, 1, 0, &[255, 255], 2, 1, [10, 20, 30]);
-        assert_eq!(&canvas[4..], &[30, 20, 10, 255]);
+    fn set_scale_keeps_cache_at_same_size() {
+        let Ok(mut text) = Text::load() else {
+            return; // no usable font on this machine
+        };
+        text.measure("ab");
+        let rasterized = text.glyphs.len();
+        assert!(rasterized > 0);
+        text.set_scale(1);
+        assert_eq!(text.glyphs.len(), rasterized);
+        text.set_scale(2);
+        assert_eq!(text.glyphs.len(), 0);
+        assert_eq!(text.scale, 2);
     }
 }
