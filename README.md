@@ -59,7 +59,8 @@ bind = SUPER, D, exec, wlaunch
 | `WLAUNCH_GPU=1`   | opt in to the GPU renderer (EGL/GLES2, loaded at runtime; any failure falls back to software automatically with one line on stderr)          |
 | `WLAUNCH_BENCH=1` | print timing statistics to stderr on exit (startup, per-frame, key-to-frame latency, peak RSS)                                              |
 
-Both are enabled by being set to any non-empty value.
+Both switch on when the variable is set, whatever the value (`WLAUNCH_GPU=0`
+still enables the GPU renderer).
 
 ## How it works
 
