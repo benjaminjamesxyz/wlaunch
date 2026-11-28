@@ -469,7 +469,7 @@ impl Launcher {
         }
         match event.keysym {
             Keysym::Escape => self.finish(Outcome::Cancel),
-            Keysym::Return => {
+            Keysym::Return | Keysym::KP_Enter => {
                 if let Some(&i) = self.filtered.get(self.selected) {
                     self.finish(Outcome::Launch(i));
                 }
@@ -494,7 +494,11 @@ impl Launcher {
                 if self.modifiers.ctrl || self.modifiers.alt || self.modifiers.logo {
                     return;
                 }
-                if let Some(s) = event.utf8 {
+                // libxkbcommon maps Tab/Delete/KP_Enter to control bytes; only
+                // real text belongs in the query.
+                if let Some(s) = event.utf8
+                    && !s.chars().any(char::is_control)
+                {
                     self.query.push_str(&s);
                     self.refilter();
                     self.redraw();
