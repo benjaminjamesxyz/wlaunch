@@ -224,3 +224,135 @@ pub fn render_shm(canvas: &mut Canvas, text: &mut Text, frame: &Frame<'_>) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::icons::ICON_SIZE;
+
+    fn icon(size: u32) -> Icon {
+        Icon {
+            width: size,
+            height: size,
+            rgba: vec![0; (size * size * 4) as usize],
+        }
+    }
+
+    fn ops<'a>(text: &mut Text, rows: &[Row<'a>], view: View) -> Vec<Op<'a>> {
+        build_frame(text, "ap", 5, rows, 0, 46.0, view).ops
+    }
+
+    /// Advances are truncated per glyph, so a text-derived position may sit
+    /// up to one px per glyph above a clean doubling.
+    fn near_double(two: i32, one: i32, glyphs: usize) -> bool {
+        (two - 2 * one).abs() <= 2 * glyphs as i32
+    }
+
+    /// Every op at scale 2 is the scale-1 op with each px value doubled.
+    #[test]
+    fn build_frame_doubles_every_px_at_scale_2() {
+        // Needs a system font; without one there is nothing to lay out.
+        let Ok(mut text) = Text::load() else {
+            return;
+        };
+        let (small, large) = (icon(ICON_SIZE), icon(ICON_SIZE * 2));
+        let rows = [Row {
+            name: "App",
+            icon: Some(&small),
+            key: 7,
+        }];
+        let large_rows = [Row {
+            name: "App",
+            icon: Some(&large),
+            key: 7,
+        }];
+        let once = ops(
+            &mut text,
+            &rows,
+            View {
+                w: WIDTH,
+                h: HEIGHT,
+                scale: 1,
+            },
+        );
+        // As `scale_factor_changed` does before the first scaled frame.
+        text.set_scale(2);
+        let twice = ops(
+            &mut text,
+            &large_rows,
+            View {
+                w: 2 * WIDTH,
+                h: 2 * HEIGHT,
+                scale: 2,
+            },
+        );
+        assert_eq!(once.len(), twice.len());
+        for (one, two) in once.iter().zip(&twice) {
+            match (one, two) {
+                (
+                    Op::RoundRect {
+                        x,
+                        y,
+                        w,
+                        h,
+                        radius,
+                        color,
+                    },
+                    Op::RoundRect {
+                        x: x2,
+                        y: y2,
+                        w: w2,
+                        h: h2,
+                        radius: radius2,
+                        color: color2,
+                    },
+                ) => {
+                    // The cursor follows the typed text.
+                    let doubled_x = if *color == CURSOR {
+                        near_double(*x2, *x, "ap".len())
+                    } else {
+                        *x2 == 2 * x
+                    };
+                    assert!(doubled_x, "rect x {x} -> {x2}");
+                    assert_eq!(
+                        (*y2, *w2, *h2, *radius2),
+                        (2 * y, 2 * w, 2 * h, 2 * radius),
+                        "rect {one:?}"
+                    );
+                    assert_eq!(color, color2, "rect {one:?}");
+                }
+                (
+                    Op::Text { x, y, color, s },
+                    Op::Text {
+                        x: x2,
+                        y: y2,
+                        color: color2,
+                        s: s2,
+                    },
+                ) => {
+                    // The hint is right-aligned to its own width.
+                    let doubled_x = if s.ends_with(" apps") {
+                        near_double(*x2, *x, s.len())
+                    } else {
+                        *x2 == 2 * x
+                    };
+                    assert!(doubled_x, "text {s:?} x {x} -> {x2}");
+                    assert_eq!(*y2, 2 * y, "text {s:?}");
+                    assert_eq!((color, s), (color2, s2), "text {s:?}");
+                }
+                (
+                    Op::Icon { x, y, key, .. },
+                    Op::Icon {
+                        x: x2,
+                        y: y2,
+                        key: key2,
+                        ..
+                    },
+                ) => {
+                    assert_eq!((*x2, *y2, *key2), (2 * x, 2 * y, *key), "icon {key}");
+                }
+                _ => panic!("op kinds differ: {one:?} vs {two:?}"),
+            }
+        }
+    }
+}
