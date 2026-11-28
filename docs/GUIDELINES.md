@@ -219,3 +219,16 @@ distribution, build from source with `cargo build --release`.
 Only x86_64 is published. For another architecture build from source, or add
 a matrix entry to `release.yml` with the `ubuntu-24.04-arm` runner and the
 `aarch64-unknown-linux-gnu` target.
+
+### AUR
+
+`packaging/aur/` holds the `PKGBUILD` and `.SRCINFO` of the `wlaunch` AUR
+package. For each release:
+
+1. Set `pkgver` and update `sha256sums` with the checksum of
+   `https://github.com/benjaminjamesxyz/wlaunch/archive/refs/tags/v<version>.tar.gz`.
+2. Regenerate the metadata: `makepkg --printsrcinfo > .SRCINFO`.
+3. Prove it builds: `makepkg -f` in `packaging/aur/`.
+4. Copy both files into a clone of
+   `ssh://aur@aur.archlinux.org/wlaunch.git`, commit and push. The AUR
+   account needs your SSH public key.

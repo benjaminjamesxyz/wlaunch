@@ -1,0 +1,32 @@
+# Maintainer: Benjamin James <github@benjaminjames.xyz>
+pkgname=wlaunch
+pkgver=0.1.1
+pkgrel=1
+pkgdesc='Wayland app launcher: one binary, no GUI toolkit, wlr-layer-shell'
+arch=(x86_64)
+url='https://github.com/benjaminjamesxyz/wlaunch'
+license=('GPL-2.0-only')
+depends=(gcc-libs libxkbcommon wayland)
+makedepends=(cargo)
+optdepends=('fontconfig: pick the font with fc-match'
+            'hicolor-icon-theme: icons; any theme with PNG icons works'
+            'libglvnd: GPU renderer, enable with WLAUNCH_GPU=1')
+source=("$pkgname-$pkgver.tar.gz::https://github.com/benjaminjamesxyz/wlaunch/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('d15eb870a634e5623fef182efe054aa832f6ece052e660a7eafb6633d4acc144')
+
+build() {
+	cd "$pkgname-$pkgver"
+	cargo build --release --frozen
+}
+
+check() {
+	cd "$pkgname-$pkgver"
+	cargo test --release --frozen
+}
+
+package() {
+	cd "$pkgname-$pkgver"
+	install -Dm755 target/release/wlaunch -t "$pkgdir/usr/bin"
+	install -Dm644 LICENSE -t "$pkgdir/usr/share/licenses/$pkgname"
+	install -Dm644 README.md docs/GUIDELINES.md -t "$pkgdir/usr/share/doc/$pkgname"
+}
