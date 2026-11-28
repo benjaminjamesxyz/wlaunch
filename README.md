@@ -109,9 +109,9 @@ still enables the GPU renderer).
   field codes, dedupes, filters.
 - `src/font.rs` — finds a system font (fontconfig `fc-match`, scan fallback),
   rasterizes glyphs with fontdue, re-rasterizes when the output scale changes.
-- `src/icons.rs` — resolves freedesktop icon names via `freedesktop-icons`
-  and decodes/downscales to 24 logical px RGBA at the output scale
-  (PNG-backed themes; SVG skipped).
+- `src/icons.rs` — resolves freedesktop icon names via `freedesktop-icons`,
+  renders SVG icons with `resvg` and decodes bitmaps, to 24 logical px RGBA at
+  the output scale.
 - `src/anim.rs` — pure animation math: open fade/slide, close fade, gliding
   selection highlight.
 
@@ -121,7 +121,7 @@ rows on the visible page, and cached per app.
 
 ## Not implemented (by design, for now)
 
-SVG icons, fuzzy matching, config file, daemon/IPC warm start, XDG desktop
+Fuzzy matching, config file, daemon/IPC warm start, XDG desktop
 actions, fractional scaling.
 
 ## License

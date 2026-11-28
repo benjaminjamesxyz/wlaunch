@@ -17,7 +17,7 @@ this file is the reference.
   `libxkbcommon`.
 - A TTF or OTF font. `fc-match sans-serif` picks it when fontconfig is
   installed; otherwise the standard font directories are scanned.
-- An icon theme. Only PNG icons are used, so SVG-only icons stay empty.
+- An icon theme. PNG and SVG icons both work.
 - `sh`, and `$TERMINAL` for `.desktop` entries with `Terminal=true`.
 - `libEGL.so.1`, only when the GPU renderer is enabled with `WLAUNCH_GPU=1`.
 
@@ -83,7 +83,6 @@ GL calls per frame, `init` is the EGL and shader setup time.
 | `no .desktop applications found` | No application directories | Install apps, or check `XDG_DATA_DIRS` |
 | `no usable font found` | No font installed | Install any TTF or OTF font |
 | `GPU ... using software rendering` | EGL failed to initialize | Informational; the launcher still works. Check `libEGL.so.1` |
-| Some apps have no icon | Icon theme ships SVG only | Use a theme with PNG icons |
 | Blurry text | Fractional output scale | Use an integer scale |
 | A terminal app does not start | `$TERMINAL` unset, or it does not accept `-e` | Set `TERMINAL` to such a terminal |
 | Pressing the key again does nothing | The launcher is already open | `Esc` closes it; the second start exits at once |

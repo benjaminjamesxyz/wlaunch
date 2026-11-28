@@ -30,6 +30,7 @@ glow = "0.16"
 image = "0.25"
 khronos-egl = { version = "6", features = ["dynamic"] }
 libloading = "0.8"
+resvg = { version = "0.50", default-features = false }
 smithay-client-toolkit = "0.21"
 wayland-client = "0.31"
 wayland-egl = "0.32"

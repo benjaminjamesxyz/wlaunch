@@ -1,1 +1,9 @@
 /target
+
+# A makepkg run in the repository root (the README install path)
+/PKGBUILD
+/.SRCINFO
+/pkg/
+/src/wlaunch-*
+/wlaunch-*.tar.*
+/*.pkg.tar.*
