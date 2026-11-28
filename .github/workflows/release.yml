@@ -1,0 +1,55 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release:
+    name: Build and publish
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y libwayland-dev libxkbcommon-dev
+      - name: Tag matches Cargo.toml
+        run: |
+          cargo_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)"
+          test "$cargo_version" = "${GITHUB_REF_NAME#v}" || {
+            echo "tag v$cargo_version expected, got $GITHUB_REF_NAME" >&2
+            exit 1
+          }
+      - name: Check
+        run: |
+          cargo fmt --check
+          cargo clippy --release --all-targets
+          cargo test --release --all-targets
+      - name: Build
+        run: cargo build --release
+      - name: Package
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          name="wlaunch-${version}-x86_64-unknown-linux-gnu"
+          install -Dm755 target/release/wlaunch "dist/${name}/wlaunch"
+          install -m644 README.md LICENSE "dist/${name}/"
+          tar -C dist -czf "dist/${name}.tar.gz" "$name"
+          (cd dist && sha256sum "${name}.tar.gz" > SHA256SUMS)
+      - name: Publish
+        uses: softprops/action-gh-release@v3
+        with:
+          name: ${{ github.ref_name }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/*.tar.gz
+            dist/SHA256SUMS

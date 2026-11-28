@@ -1,5 +1,7 @@
 # wlaunch
 
+[![CI](https://github.com/benjaminjamesxyz/wlaunch/actions/workflows/ci.yml/badge.svg)](https://github.com/benjaminjamesxyz/wlaunch/actions/workflows/ci.yml)
+
 Universal Wayland app launcher. One binary, no GTK/Qt — it speaks the Wayland
 protocol (wlr-layer-shell) directly. Rendering is software, into a `wl_shm`
 buffer, which is the default and the fastest to cold-start. An EGL/GLES2 GPU
