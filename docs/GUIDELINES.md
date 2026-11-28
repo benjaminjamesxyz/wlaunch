@@ -30,7 +30,8 @@ wlaunch [QUERY]
 `QUERY` pre-filters the list. The panel is a 640×420 logical overlay that the
 compositor centers on one output, usually the one under the cursor. It takes
 exclusive keyboard focus while it is open. Clicking outside does not close
-it; `Esc` does. The key table is in the README under *Usage*.
+it; `Esc` does. Starting it again while it is open does nothing. The key
+table is in the README under *Usage*.
 
 Exit status is `0` after `Esc` and after launching an app. It is `1` on
 error, with one `wlaunch: ...` line on stderr.
@@ -85,12 +86,13 @@ GL calls per frame, `init` is the EGL and shader setup time.
 | Some apps have no icon | Icon theme ships SVG only | Use a theme with PNG icons |
 | Blurry text | Fractional output scale | Use an integer scale |
 | A terminal app does not start | `$TERMINAL` unset, or it does not accept `-e` | Set `TERMINAL` to such a terminal |
+| Pressing the key again does nothing | The launcher is already open | `Esc` closes it; the second start exits at once |
 
 ## Development
 
 ### Setup
 
-- Rust 1.88 or newer (edition 2024) with `rustfmt` and `clippy`.
+- Rust 1.89 or newer (edition 2024) with `rustfmt` and `clippy`.
 - Build dependencies: the `wayland` and `libxkbcommon` development packages.
   Debian/Ubuntu: `libwayland-dev libxkbcommon-dev`. Arch: `wayland
   libxkbcommon`.

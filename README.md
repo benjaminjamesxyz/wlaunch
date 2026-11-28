@@ -19,7 +19,7 @@ cargo build --release
 install -Dm755 target/release/wlaunch ~/.local/bin/wlaunch
 ```
 
-Rust 1.88+ (edition 2024). Building needs the `wayland` and `libxkbcommon`
+Rust 1.89+ (edition 2024). Building needs the `wayland` and `libxkbcommon`
 development packages; the binary links `libwayland-client`, `libwayland-egl`
 and `libxkbcommon` at run time. `libEGL.so.1` is only loaded when the GPU
 renderer is enabled. Icons need an installed icon theme.
@@ -46,6 +46,9 @@ wlaunch [QUERY]    # QUERY pre-filters the list
 Key repeat follows the compositor's repeat settings. Tab and Delete are
 ignored: they produce control characters, not text.
 
+Only one launcher runs at a time: starting it again while it is open does
+nothing.
+
 Bind it in your compositor config, e.g. Hyprland:
 
 ```ini
@@ -67,6 +70,7 @@ still enables the GPU renderer).
 - `src/wayland.rs` — session: wlr-layer-shell overlay surface with exclusive
   keyboard focus, seat input, 8 ms animation timer, calloop event loop,
   output-scale handling, render-path selection.
+- `src/instance.rs` — single-instance lock in `$XDG_RUNTIME_DIR`.
 - `src/bench.rs` — `WLAUNCH_BENCH=1` timing accumulation.
 - `src/draw.rs` — layout: `build_frame` turns launcher state into a paint-op
   list (`Frame`); every logical constant scales with the output scale.
