@@ -6,13 +6,16 @@ use crate::icons::Icon;
 
 /// Borrowed view of one ARGB8888 pixel buffer.
 pub struct Canvas<'a> {
-    px: &'a mut [u8],
+    /// One `[B, G, R, A]` pixel per element.
+    px: &'a mut [[u8; 4]],
     w: i32,
     h: i32,
 }
 
 impl<'a> Canvas<'a> {
     pub fn new(px: &'a mut [u8], w: i32, h: i32) -> Self {
+        let (px, rest) = px.as_chunks_mut::<4>();
+        debug_assert!(rest.is_empty(), "buffer is not a whole number of pixels");
         Self { px, w, h }
     }
 
@@ -22,7 +25,7 @@ impl<'a> Canvas<'a> {
 
     /// Fill with fully transparent black.
     pub fn clear(&mut self) {
-        self.px.fill(0);
+        self.px.as_flattened_mut().fill(0);
     }
 
     /// Blend one coverage-alpha glyph (`coverage` 0..=255 per pixel).
@@ -60,10 +63,15 @@ impl<'a> Canvas<'a> {
         }
         let [r, g, b, a] = rgba;
         let (s, sa) = (premul([r, g, b], a as u16), a as u16);
-        for py in y0..y1 {
-            let base = (py * self.w + x0) as usize * 4;
-            for i in 0..(x1 - x0) as usize {
-                over(&mut self.px[base + i * 4..][..4], s, sa);
+        let stride = self.w as usize;
+        for row in self
+            .px
+            .chunks_exact_mut(stride)
+            .skip(y0 as usize)
+            .take((y1 - y0) as usize)
+        {
+            for d in &mut row[x0 as usize..x1 as usize] {
+                over(d, s, sa);
             }
         }
     }
@@ -125,8 +133,7 @@ impl<'a> Canvas<'a> {
                     }
                     let c = |f: f32| (f * coverage * fa / 255.0).round() as u8;
                     let s = [c(fb), c(fg), c(fr)];
-                    let idx = ((py * self.w + px) * 4) as usize;
-                    over(&mut self.px[idx..idx + 4], s, sa);
+                    over(&mut self.px[(py * self.w + px) as usize], s, sa);
                 }
             }
         }
@@ -138,7 +145,7 @@ impl<'a> Canvas<'a> {
             return;
         }
         let a = alpha as u16;
-        for px in self.px.as_chunks_mut::<4>().0 {
+        for px in &mut *self.px {
             for v in px {
                 *v = ((*v as u16 * a + 127) / 255) as u8;
             }
@@ -169,8 +176,7 @@ impl<'a> Canvas<'a> {
                 let Some((s, sa)) = src(gx, gy) else {
                     continue;
                 };
-                let idx = ((py * self.w + px) * 4) as usize;
-                over(&mut self.px[idx..idx + 4], s, sa);
+                over(&mut self.px[(py * self.w + px) as usize], s, sa);
             }
         }
     }
@@ -183,11 +189,12 @@ fn premul(rgb: [u8; 3], a: u16) -> [u8; 3] {
 }
 
 /// Premultiplied src-over of (`s`, `sa`) onto one B, G, R, A pixel `d`.
-fn over(d: &mut [u8], s: [u8; 3], sa: u16) {
+fn over(d: &mut [u8; 4], s: [u8; 3], sa: u16) {
     let ia = 255 - sa;
-    for i in 0..3 {
-        d[i] = (s[i] as u16 + (d[i] as u16 * ia + 127) / 255) as u8;
-    }
+    // Straight-line: four independent channels the auto-vectorizer can pack.
+    d[0] = (s[0] as u16 + (d[0] as u16 * ia + 127) / 255) as u8;
+    d[1] = (s[1] as u16 + (d[1] as u16 * ia + 127) / 255) as u8;
+    d[2] = (s[2] as u16 + (d[2] as u16 * ia + 127) / 255) as u8;
     d[3] = (sa + (d[3] as u16 * ia + 127) / 255) as u8;
 }
 
