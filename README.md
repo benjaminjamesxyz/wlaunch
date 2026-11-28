@@ -24,6 +24,9 @@ development packages; the binary links `libwayland-client`, `libwayland-egl`
 and `libxkbcommon` at run time. `libEGL.so.1` is only loaded when the GPU
 renderer is enabled. Icons need an installed icon theme.
 
+Usage details, development rules and the release process are in
+[docs/GUIDELINES.md](docs/GUIDELINES.md).
+
 ## Usage
 
 ```sh
