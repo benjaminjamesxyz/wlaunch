@@ -1,9 +1,12 @@
 # wlaunch
 
 Universal Wayland app launcher. One binary, no GTK/Qt — it speaks the Wayland
-protocol (wlr-layer-shell) directly and renders into a shared-memory buffer
-with the CPU. Works on any compositor implementing wlr-layer-shell
-(Hyprland, sway, wlroots-based, KWin, Niri, ...).
+protocol (wlr-layer-shell) directly. Rendering is software, into a `wl_shm`
+buffer, which is the default and the fastest to cold-start. An EGL/GLES2 GPU
+renderer is opt-in via `WLAUNCH_GPU=1`. Integer output scales (2x, 3x) render
+at native resolution; fractional scaling is not implemented. Works on any
+compositor implementing wlr-layer-shell (Hyprland, sway, wlroots-based, KWin,
+Niri, ...).
 
 ```
  ┌────────────────────────────────────────┐
@@ -30,12 +33,18 @@ and at least one TTF/OTF font in the standard font directories.
 wlaunch [QUERY]    # QUERY pre-filters the list
 ```
 
-| Key        | Action                          |
-|------------|---------------------------------|
-| type       | filter apps                     |
-| `Up/Down`  | move selection (mouse hover works too) |
-| `Enter`    | launch selected                 |
-| `Esc`      | exit                            |
+| Key                            | Action                     |
+|--------------------------------|----------------------------|
+| type                           | filter apps                |
+| `Up/Down`, mouse wheel         | move selection             |
+| mouse hover                    | select                     |
+| mouse click                    | launch                     |
+| `Enter` (also keypad Enter)    | launch selected            |
+| `BackSpace`                    | delete last character      |
+| `Esc`                          | exit                       |
+
+Key repeat follows the compositor's repeat settings. Tab and Delete are
+ignored: they produce control characters, not text.
 
 Bind it in your compositor config, e.g. Hyprland:
 
@@ -43,30 +52,42 @@ Bind it in your compositor config, e.g. Hyprland:
 bind = SUPER, D, exec, wlaunch
 ```
 
+## Environment
+
+| Variable          | Effect                                                                                                                                      |
+|-------------------|--------------------------------------------------------------------------------------------------------------------------------------------|
+| `WLAUNCH_GPU=1`   | opt in to the GPU renderer (EGL/GLES2, loaded at runtime; any failure falls back to software automatically with one line on stderr)          |
+| `WLAUNCH_BENCH=1` | print timing statistics to stderr on exit (startup, per-frame, key-to-frame latency, peak RSS)                                              |
+
+Both are enabled by being set to any non-empty value.
+
 ## How it works
 
-- `src/wayland.rs` — SCT-based session: wlr-layer-shell overlay surface with
-  exclusive keyboard focus, calloop event loop, and render-strategy
-  selection.
-- `src/gpu.rs` — default renderer: EGL/GLES2 on the Wayland platform
+- `src/wayland.rs` — session: wlr-layer-shell overlay surface with exclusive
+  keyboard focus, seat input, 8 ms animation timer, calloop event loop,
+  output-scale handling, render-path selection.
+- `src/bench.rs` — `WLAUNCH_BENCH=1` timing accumulation.
+- `src/draw.rs` — layout: `build_frame` turns launcher state into a paint-op
+  list (`Frame`); every logical constant scales with the output scale.
+- `src/canvas.rs` — CPU pixel blending into a premultiplied ARGB8888 buffer
+  (rounded rects, glyphs, icons, window fade).
+- `src/gpu.rs` — opt-in EGL/GLES2 renderer on the Wayland platform
   (`eglGetPlatformDisplayEXT` + `wl_egl_window`, loaded at runtime so
   `libEGL.so.1`/`libwayland-egl` are not link-time dependencies). Rounded
-  rects are signed-distance shapes (GPU AA), text/icons come from a packed
-  atlas, and each frame is one streamed quad batch + swap.
-  GPU init is panic-contained: any failure (including driver bugs) falls
-  back automatically to the `wl_shm` software path — zero visual
-  difference, just a one-line notice on stderr.
-- `src/draw.rs` — frame layout shared by both renderers: the launcher state
-  becomes a paint-op list (`build_frame`), interpreted either by
-  `render_shm` (CPU blitters) or `gpu.rs`.
+  rects are signed-distance shapes (GPU AA), text and icons come from a packed
+  atlas, each frame is one streamed quad batch + swap. GPU init and drawing
+  are panic-contained and fall back automatically to the `wl_shm` software
+  path.
 - `src/apps.rs` — scans `$XDG_DATA_HOME`/`$XDG_DATA_DIRS` `applications/`
   dirs for `.desktop` files (first entry per desktop-ID wins), strips `Exec`
   field codes, dedupes, filters.
-- `src/font.rs` — finds a system font (fontconfig `fc-match`, scan
-  fallback) and rasterizes glyphs with fontdue.
+- `src/font.rs` — finds a system font (fontconfig `fc-match`, scan fallback),
+  rasterizes glyphs with fontdue, re-rasterizes when the output scale changes.
 - `src/icons.rs` — resolves freedesktop icon names via `freedesktop-icons`
-  and decodes/downscales to 24 px RGBA (PNG-backed themes; SVG skipped).
-- `src/draw.rs` — composes frames into premultiplied ARGB8888 pixels.
+  and decodes/downscales to 24 logical px RGBA at the output scale
+  (PNG-backed themes; SVG skipped).
+- `src/anim.rs` — pure animation math: open fade/slide, close fade, gliding
+  selection highlight.
 
 App commands run via `sh -c`, detached. `Terminal=true` entries run inside
 `$TERMINAL -e` when that variable is set. Icons are decoded lazily, only for
@@ -74,5 +95,5 @@ rows on the visible page, and cached per app.
 
 ## Not implemented (by design, for now)
 
-SVG icons, fuzzy matching, config file, daemon/IPC warm start, keyboard
-repeat, XDG desktop actions.
+SVG icons, fuzzy matching, config file, daemon/IPC warm start, XDG desktop
+actions, fractional scaling.
