@@ -109,9 +109,10 @@ still enables the GPU renderer).
   field codes, dedupes, filters.
 - `src/font.rs` — finds a system font (fontconfig `fc-match`, scan fallback),
   rasterizes glyphs with fontdue, re-rasterizes when the output scale changes.
-- `src/icons.rs` — resolves freedesktop icon names via `freedesktop-icons`,
-  renders SVG icons with `resvg` and decodes bitmaps, to 24 logical px RGBA at
-  the output scale.
+- `src/icons.rs` — resolves freedesktop icon names via `freedesktop-icons`
+  in the theme configured for KDE or GTK (`Adwaita` when nothing is
+  configured, `hicolor` as fallback), renders SVG icons with `resvg` and
+  decodes bitmaps, to 24 logical px RGBA at the output scale.
 - `src/anim.rs` — pure animation math: open fade/slide, close fade, gliding
   selection highlight.
 

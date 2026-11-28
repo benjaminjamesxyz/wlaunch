@@ -4,9 +4,13 @@ use image::RgbaImage;
 use image::imageops::{self, FilterType};
 use resvg::tiny_skia;
 use resvg::usvg;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 pub const ICON_SIZE: u32 = 24;
+
+/// GTK's theme when nothing is configured anywhere.
+const DEFAULT_THEME: &str = "Adwaita";
 
 #[derive(Debug)]
 pub struct Icon {
@@ -25,6 +29,7 @@ pub fn load(name: &str, size: u32) -> Option<Icon> {
         return None;
     }
     let path = freedesktop_icons::lookup(name)
+        .with_theme(theme())
         .with_size(size as u16)
         .find()?;
     let img = match path.extension().and_then(|e| e.to_str()) {
@@ -36,6 +41,72 @@ pub fn load(name: &str, size: u32) -> Option<Icon> {
         height: size,
         rgba: img.into_raw(),
     })
+}
+
+/// The desktop's icon theme: KDE's `Theme`, else GTK's `gtk-icon-theme-name`,
+/// else GTK's own default. A theme that is not installed falls back to
+/// `hicolor` inside the lookup.
+static THEME: LazyLock<String> = LazyLock::new(|| {
+    let home = std::env::var_os("HOME").map_or_default(PathBuf::from);
+    let config = match std::env::var_os("XDG_CONFIG_HOME") {
+        Some(dir) => PathBuf::from(dir),
+        None => home.join(".config"),
+    };
+    [
+        (config.join("kdeglobals"), "Icons", "Theme"),
+        (
+            config.join("gtk-4.0/settings.ini"),
+            "Settings",
+            "gtk-icon-theme-name",
+        ),
+        (
+            PathBuf::from("/etc/gtk-4.0/settings.ini"),
+            "Settings",
+            "gtk-icon-theme-name",
+        ),
+        (
+            config.join("gtk-3.0/settings.ini"),
+            "Settings",
+            "gtk-icon-theme-name",
+        ),
+        (
+            PathBuf::from("/etc/gtk-3.0/settings.ini"),
+            "Settings",
+            "gtk-icon-theme-name",
+        ),
+        (home.join(".gtkrc-2.0"), "", "gtk-icon-theme-name"),
+    ]
+    .into_iter()
+    .find_map(|(path, group, key)| setting(&path, group, key))
+    .unwrap_or_else(|| DEFAULT_THEME.to_owned())
+});
+
+fn theme() -> &'static str {
+    &THEME
+}
+
+/// The first `key = value` of `group` in an INI-like file; an empty `group`
+/// accepts any section. Quotes around the value are dropped.
+fn setting(path: &Path, group: &str, key: &str) -> Option<String> {
+    let mut in_group = group.is_empty();
+    for line in std::fs::read_to_string(path).ok()?.lines() {
+        let line = line.trim();
+        if line.starts_with(['#', ';']) {
+            continue;
+        }
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            in_group = group.is_empty() || name == group;
+        } else if in_group
+            && let Some((name, value)) = line.split_once('=')
+            && name.trim() == key
+        {
+            let value = value.trim().trim_matches('"');
+            if !value.is_empty() {
+                return Some(value.to_owned());
+            }
+        }
+    }
+    None
 }
 
 /// Decode a bitmap icon and normalize it to `size` x `size`.
@@ -131,5 +202,37 @@ mod tests {
             "color keeps full saturation at half alpha"
         );
         assert!((127..=128).contains(&a), "half coverage, got alpha {a}");
+    }
+
+    #[test]
+    fn setting_reads_ini_groups_and_quotes() {
+        let dir = std::env::temp_dir().join(format!("wlaunch-icon-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ini = dir.join("settings.ini");
+        std::fs::write(
+            &ini,
+            "[Settings]\n; comment\ngtk-icon-theme-name = \"Papirus\"\n[Other]\nTheme = wrong\n",
+        )
+        .unwrap();
+        assert_eq!(
+            setting(&ini, "Settings", "gtk-icon-theme-name").as_deref(),
+            Some("Papirus")
+        );
+        assert_eq!(
+            setting(&ini, "Icons", "Theme"),
+            None,
+            "a key in another group is ignored"
+        );
+        let rc = dir.join("gtkrc");
+        std::fs::write(
+            &rc,
+            "gtk-theme-name=\"X\"\ngtk-icon-theme-name=\"Breeze\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            setting(&rc, "", "gtk-icon-theme-name").as_deref(),
+            Some("Breeze")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

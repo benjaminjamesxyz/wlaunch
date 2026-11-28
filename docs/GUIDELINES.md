@@ -17,7 +17,9 @@ this file is the reference.
   `libxkbcommon`.
 - A TTF or OTF font. `fc-match sans-serif` picks it when fontconfig is
   installed; otherwise the standard font directories are scanned.
-- An icon theme. PNG and SVG icons both work.
+- An icon theme. The launcher uses the one configured for KDE or GTK,
+  `Adwaita` when nothing is configured, and falls back to `hicolor`. PNG and
+  SVG icons both work.
 - `sh`, and `$TERMINAL` for `.desktop` entries with `Terminal=true`.
 - `libEGL.so.1`, only when the GPU renderer is enabled with `WLAUNCH_GPU=1`.
 
