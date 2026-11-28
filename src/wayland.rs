@@ -354,7 +354,7 @@ impl Launcher {
         };
         let (w, h) = (self.width as i32, self.height as i32);
         let page = self.selected / draw::VISIBLE_ROWS * draw::VISIBLE_ROWS;
-        let rows = rows(
+        let rows = visible_rows(
             &self.apps,
             &self.filtered,
             page,
@@ -531,7 +531,7 @@ impl CompositorHandler for Launcher {
     }
 
     fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {
-        // No animation: frames are drawn on input and configure only.
+        // No frame-callback pacing: input, configure and timer ticks draw.
     }
 
     fn surface_enter(
@@ -589,7 +589,7 @@ impl LayerShellHandler for Launcher {
 }
 
 /// The visible page's rows, loading their icons into `cache` on first use.
-fn rows<'a>(
+fn visible_rows<'a>(
     apps: &'a [apps::App],
     filtered: &[usize],
     page: usize,

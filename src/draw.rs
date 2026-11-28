@@ -116,7 +116,7 @@ pub fn build_frame<'a>(
             color: FG,
             s: query.to_owned(),
         });
-        text.measure(query)
+        pad + text.measure(query)
     };
     if !query.is_empty() {
         ops.push(Op::RoundRect {
@@ -171,15 +171,21 @@ pub fn build_frame<'a>(
         });
     }
 
-    push_rows(&mut ops, rows, selected_row, s);
+    push_rows(&mut ops, rows, selected_row, s, row_h, font_px);
     Frame { w, h, ops }
 }
 
 /// Emit the visible list rows.
-fn push_rows<'a>(ops: &mut Vec<Op<'a>>, rows: &[Row<'a>], selected_row: usize, s: i32) {
+fn push_rows<'a>(
+    ops: &mut Vec<Op<'a>>,
+    rows: &[Row<'a>],
+    selected_row: usize,
+    s: i32,
+    row_h: i32,
+    font_px: i32,
+) {
     for (row, item) in rows.iter().enumerate() {
-        let row_y = (PROMPT_H + PAD) * s + row as i32 * ROW_H * s;
-        let (row_h, font_px) = (ROW_H * s, (FONT_PX * s as f32) as i32);
+        let row_y = (PROMPT_H + PAD) * s + row as i32 * row_h;
         let mut text_x = PAD * s + 6 * s;
         if let Some(icon) = item.icon {
             ops.push(Op::Icon {

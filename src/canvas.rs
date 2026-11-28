@@ -1,4 +1,4 @@
-//! CPU pixel blending. A [`Canvas`] owns a premultiplied ARGB8888 buffer
+//! CPU pixel blending. A [`Canvas`] borrows a premultiplied ARGB8888 buffer
 //! (byte order B, G, R, A) and knows nothing about layout; `draw` decides
 //! what to paint, this module decides how pixels combine.
 
@@ -50,7 +50,7 @@ impl<'a> Canvas<'a> {
     }
 
     /// Premultiplied src-over rectangle fill.
-    pub fn rect(&mut self, x: i32, y: i32, rw: i32, rh: i32, rgba: [u8; 4]) {
+    fn rect(&mut self, x: i32, y: i32, rw: i32, rh: i32, rgba: [u8; 4]) {
         let x0 = x.max(0);
         let y0 = y.max(0);
         let x1 = (x + rw).min(self.w);

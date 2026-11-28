@@ -153,7 +153,7 @@ impl Atlas {
     }
 }
 
-/// Expand a top-left anchored rect into six triangle vertices (8 floats/vert).
+/// Expand a top-left anchored rect into six triangle vertices (2 floats/vert).
 fn quad_verts(x: i32, y: i32, w: i32, h: i32) -> [f32; 12] {
     let (x, y, w, h) = (x as f32, y as f32, w as f32, h as f32);
     [
@@ -426,8 +426,6 @@ impl GpuDisplay {
             atlas,
             glyph_slots: HashMap::new(),
             icon_slots: HashMap::new(),
-            width,
-            height,
             renderer,
             cpu_us: 0,
         })
@@ -447,8 +445,6 @@ pub struct Gpu {
     atlas: Atlas,
     glyph_slots: HashMap<char, (i32, i32)>,
     icon_slots: HashMap<usize, (i32, i32)>,
-    width: i32,
-    height: i32,
     renderer: String,
     /// CPU-side GL command cost of the last draw, excluding swap wait.
     pub cpu_us: u64,
@@ -460,8 +456,6 @@ impl Gpu {
     }
 
     pub fn resize(&mut self, width: i32, height: i32) {
-        self.width = width;
-        self.height = height;
         self.wl_window.resize(width, height, 0, 0);
         unsafe { self.gl.viewport(0, 0, width, height) };
     }
@@ -511,7 +505,16 @@ impl Gpu {
             unsafe {
                 self.gl.blend_func(gl::ZERO, gl::SRC_ALPHA);
             }
-            self.draw_round_rect(view, (0, 0), view, 0, [0, 0, 0, window_alpha]);
+            // One px past the view on every side: the outer pixel centres
+            // would sit at distance -0.5, where mediump rounding can halve
+            // the coverage of the last column.
+            self.draw_round_rect(
+                view,
+                (-1, -1),
+                (view.0 + 2, view.1 + 2),
+                0,
+                [0, 0, 0, window_alpha],
+            );
             unsafe {
                 self.gl.blend_func(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
             }
