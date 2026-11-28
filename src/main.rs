@@ -1,5 +1,6 @@
 mod anim;
 mod apps;
+mod bench;
 mod draw;
 mod font;
 mod gpu;

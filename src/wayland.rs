@@ -1,4 +1,5 @@
-//! Direct Wayland session: wlr-layer-shell surface, seat input, shm rendering.
+//! Direct Wayland session: wlr-layer-shell surface, seat input. Software `wl_shm`
+//! rendering is the default; GPU (EGL/GLES2) is opt-in via `WLAUNCH_GPU=1`.
 
 use std::collections::HashMap;
 use std::env;
@@ -35,6 +36,7 @@ use wayland_client::{
     protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
 };
 
+use crate::bench::Bench;
 use crate::{anim, apps, draw, font, gpu, icons};
 
 enum Outcome {
@@ -42,127 +44,7 @@ enum Outcome {
     Launch(usize),
 }
 
-/// Env-gated (`WLAUNCH_BENCH=1`) timing accumulation; inert otherwise.
-#[derive(Default)]
-struct Bench {
-    t0: Option<Instant>,
-    scan_us: u64,
-    first_frame: Option<u64>,
-    frames: u32,
-    frame_min_us: u64,
-    frame_max_us: u64,
-    frame_total_us: u64,
-    build_total_us: u64,
-    key_ts: Option<Instant>,
-    key_min_us: u64,
-    key_max_us: u64,
-    key_total_us: u64,
-    keys: u32,
-    /// GPU-only: CPU-side GL cost per frame, excluding swap wait.
-    gpu_cpu_total_us: u64,
-    gpu_cpu_max_us: u64,
-    egl_init_us: u64,
-    renderer_init_us: u64,
-}
-
-impl Bench {
-    fn active() -> bool {
-        env::var_os("WLAUNCH_BENCH").is_some()
-    }
-
-    fn frame(&mut self, build_us: u64, total_us: u64) {
-        self.frames += 1;
-        if self.first_frame.is_none() {
-            self.first_frame = self.t0.map(|t| t.elapsed().as_micros() as u64);
-        }
-        self.frame_min_us = if self.frames == 1 {
-            total_us
-        } else {
-            self.frame_min_us.min(total_us)
-        };
-        self.frame_max_us = self.frame_max_us.max(total_us);
-        self.frame_total_us += total_us;
-        self.build_total_us += build_us;
-    }
-
-    fn key(&mut self) {
-        self.key_ts = Some(Instant::now());
-    }
-
-    /// Fold the pending keystroke→frame latency into the next render.
-    fn fold_key(&mut self) {
-        if let Some(t) = self.key_ts.take() {
-            let us = t.elapsed().as_micros() as u64;
-            self.keys += 1;
-            self.key_min_us = if self.keys == 1 {
-                us
-            } else {
-                self.key_min_us.min(us)
-            };
-            self.key_max_us = self.key_max_us.max(us);
-            self.key_total_us += us;
-        }
-    }
-
-    fn gpu_cpu(&mut self, us: u64) {
-        self.gpu_cpu_total_us += us;
-        self.gpu_cpu_max_us = self.gpu_cpu_max_us.max(us);
-    }
-
-    fn report(&self) {
-        let avg = if self.frames > 0 {
-            self.frame_total_us / u64::from(self.frames)
-        } else {
-            0
-        };
-        let kavg = if self.keys > 0 {
-            self.key_total_us / u64::from(self.keys)
-        } else {
-            0
-        };
-        let peak_kb = std::fs::read_to_string("/proc/self/status")
-            .ok()
-            .and_then(|s| {
-                s.lines().find(|l| l.starts_with("VmHWM:")).and_then(|l| {
-                    l.split_whitespace()
-                        .nth(1)
-                        .and_then(|v| v.parse::<u64>().ok())
-                })
-            })
-            .unwrap_or(0);
-        eprintln!(
-            "wlaunch bench: scan={:.2}ms startup={:.2}ms frames={} frame[min/avg/max]={:.2}/{:.2}/{:.2}ms build_share={:.2}ms keys={} key->frame[min/avg/max]={:.2}/{:.2}/{:.2}ms peak_rss={:.1}MiB",
-            self.scan_us as f64 / 1000.0,
-            self.first_frame.unwrap_or(0) as f64 / 1000.0,
-            self.frames,
-            self.frame_min_us as f64 / 1000.0,
-            avg as f64 / 1000.0,
-            self.frame_max_us as f64 / 1000.0,
-            self.build_total_us as f64 / 1000.0,
-            self.keys,
-            self.key_min_us as f64 / 1000.0,
-            kavg as f64 / 1000.0,
-            self.key_max_us as f64 / 1000.0,
-            peak_kb as f64 / 1024.0,
-        );
-        if self.gpu_cpu_total_us > 0 {
-            eprintln!(
-                "wlaunch bench: gpu_cpu[avg/max]={:.2}/{:.2}ms (swap_wait≈frame_total−gpu_cpu)",
-                self.gpu_cpu_total_us as f64 / u64::from(self.frames).max(1) as f64 / 1000.0,
-                self.gpu_cpu_max_us as f64 / 1000.0,
-            );
-        }
-        if self.egl_init_us > 0 || self.renderer_init_us > 0 {
-            eprintln!(
-                "wlaunch bench: init[egl display/context={:.2}ms renderer/shaders={:.2}ms]",
-                self.egl_init_us as f64 / 1000.0,
-                self.renderer_init_us as f64 / 1000.0,
-            );
-        }
-    }
-}
-
-/// Active rasterization path; GPU by default, software as fallback.
+/// Active rasterization path; software by default, GPU when opted in and available.
 enum Render {
     Shm,
     Gpu(Box<gpu::Gpu>),
@@ -194,26 +76,40 @@ struct Launcher {
     bench: Bench,
 }
 
-/// Try to acquire the EGL display. Any failure or panic means software.
-fn acquire_gpu_display(conn: &wayland_client::Connection) -> Option<gpu::GpuDisplay> {
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        gpu::GpuDisplay::new(conn.backend().display_ptr().cast())
-    })) {
-        Ok(Ok(display)) => Some(display),
+/// Run `f` under `catch_unwind`: the documented containment for driver panics.
+/// Any `Err` or panic means software, after one stderr line.
+fn guarded<T>(what: &str, f: impl FnOnce() -> Result<T, String>) -> Option<T> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(Ok(value)) => Some(value),
         Ok(Err(e)) => {
-            eprintln!("wlaunch: GPU unavailable ({e}); using software rendering");
+            eprintln!("wlaunch: GPU {what} unavailable ({e}); using software rendering");
             None
         }
         Err(p) => {
-            let msg = p
-                .downcast_ref::<String>()
-                .cloned()
-                .or_else(|| p.downcast_ref::<&'static str>().map(|s| (*s).to_owned()))
-                .unwrap_or_else(|| "unknown panic".into());
-            eprintln!("wlaunch: GPU init panicked ({msg}); using software rendering");
+            eprintln!(
+                "wlaunch: GPU {what} panicked ({}); using software rendering",
+                panic_message(&*p)
+            );
             None
         }
     }
+}
+
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else if let Some(s) = payload.downcast_ref::<&'static str>() {
+        (*s).to_owned()
+    } else {
+        "unknown panic".into()
+    }
+}
+
+/// Try to acquire the EGL display. Any failure or panic means software.
+fn acquire_gpu_display(conn: &wayland_client::Connection) -> Option<gpu::GpuDisplay> {
+    guarded("init", || {
+        gpu::GpuDisplay::new(conn.backend().display_ptr().cast())
+    })
 }
 
 /// Create the GPU renderer on a `wl_surface`. Any failure or panic means
@@ -224,30 +120,15 @@ fn create_render(
     width: i32,
     height: i32,
 ) -> Render {
-    let make = move || {
+    guarded("renderer", || {
         gpu_display
             .create_renderer(surface_id, width, height)
             .map(Box::new)
-    };
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(make)) {
-        Ok(Ok(gpu)) => {
-            eprintln!("wlaunch: GPU rendering active ({})", gpu.renderer_name());
-            Render::Gpu(gpu)
-        }
-        Ok(Err(e)) => {
-            eprintln!("wlaunch: GPU unavailable ({e}); using software rendering");
-            Render::Shm
-        }
-        Err(p) => {
-            let msg = p
-                .downcast_ref::<String>()
-                .cloned()
-                .or_else(|| p.downcast_ref::<&'static str>().map(|s| (*s).to_owned()))
-                .unwrap_or_else(|| "unknown panic".into());
-            eprintln!("wlaunch: GPU renderer panicked ({msg}); using software rendering");
-            Render::Shm
-        }
-    }
+    })
+    .map_or(Render::Shm, |gpu| {
+        eprintln!("wlaunch: GPU rendering active ({})", gpu.renderer_name());
+        Render::Gpu(gpu)
+    })
 }
 
 /// EGL/GLES2 is opt-in via `WLAUNCH_GPU=1`; software is the default path:
@@ -259,28 +140,24 @@ fn acquire_display_benched(conn: &Connection, bench: &mut Bench) -> Option<gpu::
     bench.egl_init_us = t.map_or(0, |t| t.elapsed().as_micros() as u64);
     display
 }
-
 pub fn run(initial_query: &str) -> Result<(), String> {
+    if env::var_os("WAYLAND_DISPLAY").is_none() && env::var_os("WAYLAND_SOCKET").is_none() {
+        return Err("not in a Wayland session: WAYLAND_DISPLAY is unset".into());
+    }
     let mut bench = Bench::default();
     if Bench::active() {
         bench.t0 = Some(Instant::now());
     }
-    if env::var_os("WAYLAND_DISPLAY").is_none() && env::var_os("WAYLAND_SOCKET").is_none() {
-        return Err("not in a Wayland session: WAYLAND_DISPLAY is unset".into());
-    }
-    let conn =
-        Connection::connect_to_env().map_err(|e| format!("connecting to the compositor: {e}"))?;
-    let (globals, queue) = registry_queue_init(&conn).map_err(|e| format!("registry init: {e}"))?;
+    let Session {
+        conn,
+        globals,
+        queue,
+        compositor: compositor_state,
+        layer_shell,
+        shm,
+        pool,
+    } = open()?;
     let qh = queue.handle();
-
-    let compositor_state =
-        CompositorState::bind(&globals, &qh).map_err(|e| format!("wl_compositor: {e}"))?;
-    let layer_shell = LayerShell::bind(&globals, &qh)
-        .map_err(|_| "compositor lacks wlr-layer-shell — is this a Wayland session?")?;
-    let shm = Shm::bind(&globals, &qh).map_err(|e| format!("wl_shm: {e}"))?;
-    let pool = SlotPool::new((draw::WIDTH * draw::HEIGHT * 4) as usize, &shm)
-        .map_err(|e| format!("shm pool: {e}"))?;
-
     let t_scan = Bench::active().then(Instant::now);
     let app_list = apps::scan();
     bench.scan_us = t_scan.map_or(0, |t| t.elapsed().as_micros() as u64);
@@ -372,6 +249,41 @@ pub fn run(initial_query: &str) -> Result<(), String> {
             Ok(())
         }
     }
+}
+
+/// An open Wayland connection with every global the launcher needs bound.
+struct Session {
+    conn: Connection,
+    globals: wayland_client::globals::GlobalList,
+    queue: wayland_client::EventQueue<Launcher>,
+    compositor: CompositorState,
+    layer_shell: LayerShell,
+    shm: Shm,
+    pool: SlotPool,
+}
+
+/// Connect and bind `wl_compositor`, `wlr-layer-shell` and `wl_shm`.
+fn open() -> Result<Session, String> {
+    let conn =
+        Connection::connect_to_env().map_err(|e| format!("connecting to the compositor: {e}"))?;
+    let (globals, queue) = registry_queue_init(&conn).map_err(|e| format!("registry init: {e}"))?;
+    let qh = queue.handle();
+    let compositor_state =
+        CompositorState::bind(&globals, &qh).map_err(|e| format!("wl_compositor: {e}"))?;
+    let layer_shell = LayerShell::bind(&globals, &qh)
+        .map_err(|_| "compositor lacks wlr-layer-shell — is this a Wayland session?")?;
+    let shm = Shm::bind(&globals, &qh).map_err(|e| format!("wl_shm: {e}"))?;
+    let pool = SlotPool::new((draw::WIDTH * draw::HEIGHT * 4) as usize, &shm)
+        .map_err(|e| format!("shm pool: {e}"))?;
+    Ok(Session {
+        conn,
+        globals,
+        queue,
+        compositor: compositor_state,
+        layer_shell,
+        shm,
+        pool,
+    })
 }
 
 impl Launcher {
