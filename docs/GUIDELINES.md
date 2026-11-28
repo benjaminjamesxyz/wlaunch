@@ -187,6 +187,8 @@ Both run on `ubuntu-24.04`. The release profile in `Cargo.toml` sets `strip`,
 1. Bump `version` in `Cargo.toml`. Semver: patch for fixes, minor for
    features, major for breaking changes. Build once so `Cargo.lock` follows,
    and commit both.
+   Bump `pkgver` in `packaging/aur/PKGBUILD` too; the Release workflow
+   refuses a tag whose `pkgver` differs.
 2. Wait for green CI on `master`.
 3. Tag and push the tag:
 
@@ -220,15 +222,20 @@ Only x86_64 is published. For another architecture build from source, or add
 a matrix entry to `release.yml` with the `ubuntu-24.04-arm` runner and the
 `aarch64-unknown-linux-gnu` target.
 
-### AUR
+### Arch package
 
-`packaging/aur/` holds the `PKGBUILD` and `.SRCINFO` of the `wlaunch` AUR
-package. For each release:
+`packaging/aur/PKGBUILD` builds the `wlaunch` package with makepkg from the
+release sources. Its `sha256sums` line is a placeholder on purpose: the
+checksum of a tag's source archive cannot be stored inside that same tag.
+The Release workflow fills it in and attaches the finished `PKGBUILD` to
+every release. Users install with:
 
-1. Set `pkgver` and update `sha256sums` with the checksum of
-   `https://github.com/benjaminjamesxyz/wlaunch/archive/refs/tags/v<version>.tar.gz`.
-2. Regenerate the metadata: `makepkg --printsrcinfo > .SRCINFO`.
-3. Prove it builds: `makepkg -f` in `packaging/aur/`.
-4. Copy both files into a clone of
-   `ssh://aur@aur.archlinux.org/wlaunch.git`, commit and push. The AUR
-   account needs your SSH public key.
+```sh
+curl -LO https://github.com/benjaminjamesxyz/wlaunch/releases/latest/download/PKGBUILD
+makepkg -si
+```
+
+If the package later goes to the AUR: bump `pkgver` with the release, take
+the `PKGBUILD` attached to that release, generate the metadata with
+`makepkg --printsrcinfo > .SRCINFO`, and push both files to
+`ssh://aur@aur.archlinux.org/wlaunch.git`.

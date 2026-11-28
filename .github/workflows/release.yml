@@ -44,6 +44,16 @@ jobs:
           install -m644 README.md LICENSE "dist/${name}/"
           tar -C dist -czf "dist/${name}.tar.gz" "$name"
           (cd dist && sha256sum "${name}.tar.gz" > SHA256SUMS)
+      - name: Arch PKGBUILD
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          grep -q "^pkgver=$version$" packaging/aur/PKGBUILD || {
+            echo "packaging/aur/PKGBUILD: pkgver does not match $GITHUB_REF_NAME" >&2
+            exit 1
+          }
+          archive="$(curl -fsSL "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/archive/refs/tags/v${version}.tar.gz" | sha256sum | cut -d' ' -f1)"
+          sed "s/^sha256sums=('CHECKSUM_FROM_RELEASE')$/sha256sums=('$archive')/" packaging/aur/PKGBUILD > dist/PKGBUILD
+          grep -q "^sha256sums=('$archive')$" dist/PKGBUILD
       - name: Publish
         uses: softprops/action-gh-release@v3
         with:
@@ -53,3 +63,4 @@ jobs:
           files: |
             dist/*.tar.gz
             dist/SHA256SUMS
+            dist/PKGBUILD

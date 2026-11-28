@@ -19,6 +19,14 @@ cargo build --release
 install -Dm755 target/release/wlaunch ~/.local/bin/wlaunch
 ```
 
+Or, on Arch Linux and derivatives, install the package from a release with
+makepkg:
+
+```sh
+curl -LO https://github.com/benjaminjamesxyz/wlaunch/releases/latest/download/PKGBUILD
+makepkg -si
+```
+
 Rust 1.89+ (edition 2024). Building needs the `wayland` and `libxkbcommon`
 development packages; the binary links `libwayland-client`, `libwayland-egl`
 and `libxkbcommon` at run time. `libEGL.so.1` is only loaded when the GPU

@@ -12,7 +12,9 @@ optdepends=('fontconfig: pick the font with fc-match'
             'hicolor-icon-theme: icons; any theme with PNG icons works'
             'libglvnd: GPU renderer, enable with WLAUNCH_GPU=1')
 source=("$pkgname-$pkgver.tar.gz::https://github.com/benjaminjamesxyz/wlaunch/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('d15eb870a634e5623fef182efe054aa832f6ece052e660a7eafb6633d4acc144')
+# Placeholder: the Release workflow replaces it with the checksum of the
+# tag's source archive, which cannot be stored inside that same tag.
+sha256sums=('CHECKSUM_FROM_RELEASE')
 
 build() {
 	cd "$pkgname-$pkgver"
