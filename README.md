@@ -8,14 +8,7 @@ at native resolution; fractional scaling is not implemented. Works on any
 compositor implementing wlr-layer-shell (Hyprland, sway, wlroots-based, KWin,
 Niri, ...).
 
-```
- ┌────────────────────────────────────────┐
- │ fir▍                                   │
- ├────────────────────────────────────────┤
- │ Firefox                                │
- │ ...                                    │
- └────────────────────────────────────────┘
-```
+<img src="docs/wlaunch.png" alt="wlaunch with the query fi typed: Firefox is selected above nine more matches" width="672">
 
 ## Build
 
@@ -24,8 +17,10 @@ cargo build --release
 install -Dm755 target/release/wlaunch ~/.local/bin/wlaunch
 ```
 
-Rust 1.88+ (edition 2024). No system dependencies beyond a Wayland compositor
-and at least one TTF/OTF font in the standard font directories.
+Rust 1.88+ (edition 2024). Building needs the `wayland` and `libxkbcommon`
+development packages; the binary links `libwayland-client`, `libwayland-egl`
+and `libxkbcommon` at run time. `libEGL.so.1` is only loaded when the GPU
+renderer is enabled. Icons need an installed icon theme.
 
 ## Usage
 
@@ -73,12 +68,11 @@ still enables the GPU renderer).
 - `src/canvas.rs` — CPU pixel blending into a premultiplied ARGB8888 buffer
   (rounded rects, glyphs, icons, window fade).
 - `src/gpu.rs` — opt-in EGL/GLES2 renderer on the Wayland platform
-  (`eglGetPlatformDisplayEXT` + `wl_egl_window`, loaded at runtime so
-  `libEGL.so.1`/`libwayland-egl` are not link-time dependencies). Rounded
-  rects are signed-distance shapes (GPU AA), text and icons come from a packed
-  atlas, each frame is one streamed quad batch + swap. GPU init and drawing
-  are panic-contained and fall back automatically to the `wl_shm` software
-  path.
+  (`eglGetPlatformDisplayEXT` + `wl_egl_window`; `libEGL.so.1` is loaded at
+  runtime, so EGL is not a link-time dependency). Rounded rects are
+  signed-distance shapes (GPU AA), text and icons come from a packed atlas,
+  each frame is one streamed quad batch + swap. GPU init and drawing are
+  panic-contained and fall back automatically to the `wl_shm` software path.
 - `src/apps.rs` — scans `$XDG_DATA_HOME`/`$XDG_DATA_DIRS` `applications/`
   dirs for `.desktop` files (first entry per desktop-ID wins), strips `Exec`
   field codes, dedupes, filters.
@@ -98,3 +92,7 @@ rows on the visible page, and cached per app.
 
 SVG icons, fuzzy matching, config file, daemon/IPC warm start, XDG desktop
 actions, fractional scaling.
+
+## License
+
+GNU General Public License v2 — see [LICENSE](LICENSE).
