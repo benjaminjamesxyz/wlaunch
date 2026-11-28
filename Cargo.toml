@@ -2,6 +2,7 @@
 name = "wlaunch"
 version = "0.1.2"
 edition = "2024"
+rust-version = "1.89"
 description = "Universal Wayland app launcher — layer-shell, no toolkit"
 
 [lints.rust]

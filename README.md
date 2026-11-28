@@ -53,6 +53,8 @@ Usage details, development rules and the release process are in
 
 ```sh
 wlaunch [QUERY]    # QUERY pre-filters the list
+wlaunch --version
+wlaunch --help
 ```
 
 | Key                            | Action                     |

@@ -33,7 +33,8 @@ wlaunch [QUERY]
 compositor centers on one output, usually the one under the cursor. It takes
 exclusive keyboard focus while it is open. Clicking outside does not close
 it; `Esc` does. Starting it again while it is open does nothing. The key
-table is in the README under *Usage*.
+table is in the README under *Usage*. `wlaunch --version` and `wlaunch
+--help` print and exit at once, also while the launcher is open.
 
 Exit status is `0` after `Esc` and after launching an app. It is `1` on
 error, with one `wlaunch: ...` line on stderr.

@@ -47,7 +47,10 @@ pub fn load(name: &str, size: u32) -> Option<Icon> {
 /// else GTK's own default. A theme that is not installed falls back to
 /// `hicolor` inside the lookup.
 static THEME: LazyLock<String> = LazyLock::new(|| {
-    let home = std::env::var_os("HOME").map_or_default(PathBuf::from);
+    let home = match std::env::var_os("HOME") {
+        Some(home) => PathBuf::from(home),
+        None => PathBuf::new(),
+    };
     let config = match std::env::var_os("XDG_CONFIG_HOME") {
         Some(dir) => PathBuf::from(dir),
         None => home.join(".config"),
