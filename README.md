@@ -12,19 +12,33 @@ Niri, ...).
 
 <img src="docs/wlaunch.png" alt="wlaunch with the query fi typed: Firefox is selected above nine more matches" width="672">
 
-## Build
+## Install
 
-```sh
-cargo build --release
-install -Dm755 target/release/wlaunch ~/.local/bin/wlaunch
-```
-
-Or, on Arch Linux and derivatives, install the package from a release with
-makepkg:
+**Arch Linux and derivatives.** Every release ships a `PKGBUILD` that builds
+and installs the package:
 
 ```sh
 curl -LO https://github.com/benjaminjamesxyz/wlaunch/releases/latest/download/PKGBUILD
 makepkg -si
+```
+
+**Other distributions.** Take the binary from the
+[latest release](https://github.com/benjaminjamesxyz/wlaunch/releases/latest)
+and put it on your `PATH`:
+
+```sh
+tar xzf wlaunch-<version>-x86_64-unknown-linux-gnu.tar.gz
+install -Dm755 wlaunch-<version>-x86_64-unknown-linux-gnu/wlaunch ~/.local/bin/wlaunch
+```
+
+The release binary needs glibc 2.39 or newer. Download and checksum
+commands: [docs/GUIDELINES.md](docs/GUIDELINES.md#installing-from-a-release).
+
+**From source.**
+
+```sh
+cargo build --release
+install -Dm755 target/release/wlaunch ~/.local/bin/wlaunch
 ```
 
 Rust 1.89+ (edition 2024). Building needs the `wayland` and `libxkbcommon`

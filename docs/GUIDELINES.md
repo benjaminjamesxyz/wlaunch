@@ -174,10 +174,11 @@ line. A `using software rendering` line means the fallback fired.
   `cargo test --all-targets` and `cargo build --release`.
 - **Release** (`.github/workflows/release.yml`), on a `v*` tag: repeats the
   checks in release mode, builds, packages
-  `wlaunch-<version>-x86_64-unknown-linux-gnu.tar.gz` (the binary, README
-  and LICENSE) with a `SHA256SUMS` file, and attaches both to a GitHub
-  Release with generated notes. It refuses a tag whose version differs from
-  `Cargo.toml`.
+  `wlaunch-<version>-x86_64-unknown-linux-gnu.tar.gz` (the binary, README,
+  LICENSE and the docs), and attaches it to a GitHub Release with generated
+  notes together with `SHA256SUMS` and the Arch `PKGBUILD` (see *Arch
+  package* below). It refuses a tag whose version differs from `Cargo.toml`,
+  or whose `pkgver` differs from the PKGBUILD.
 
 Both run on `ubuntu-24.04`. The release profile in `Cargo.toml` sets `strip`,
 `lto` and `codegen-units = 1`, so the published binary is about 3 MB.

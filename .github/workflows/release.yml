@@ -42,6 +42,7 @@ jobs:
           name="wlaunch-${version}-x86_64-unknown-linux-gnu"
           install -Dm755 target/release/wlaunch "dist/${name}/wlaunch"
           install -m644 README.md LICENSE "dist/${name}/"
+          cp -r docs "dist/${name}/docs"
           tar -C dist -czf "dist/${name}.tar.gz" "$name"
           (cd dist && sha256sum "${name}.tar.gz" > SHA256SUMS)
       - name: Arch PKGBUILD
