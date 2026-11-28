@@ -1,9 +1,10 @@
-//! EGL/GLES2 renderer — the default GPU path.
+//! EGL/GLES2 renderer — opt-in via `WLAUNCH_GPU=1`; software `wl_shm` is the
+//! default.
 //!
 //! Composites the same [`draw::Frame`] op list as the software renderer:
 //! panel and selection as signed-distance rounded rects (GPU-native edge AA),
-//! text and icons as quads from a shared coverage/RGBA atlas. Fails at init
-//! on systems without EGL, and callers fall back to `wl_shm` rendering.
+//! text and icons as quads from a shared coverage/RGBA atlas. Callers fall
+//! back to software rendering on `Err` or panic.
 
 use std::collections::HashMap;
 use std::os::raw::c_void;
@@ -20,7 +21,28 @@ use crate::font::Text;
 const ATLAS_SIZE: i32 = 1024;
 /// `EGL_PLATFORM_WAYLAND` is not exposed by khronos-egl 6.
 const EGL_PLATFORM_WAYLAND: egl::Enum = 0x31D8;
+
 type Egl = egl::DynamicInstance<egl::EGL1_5>;
+
+const A_POS: u32 = 0;
+const A_UV: u32 = 1;
+const A_COLOR: u32 = 2;
+
+/// Rect program with its uniform locations, queried once after linking.
+struct RectProgram {
+    program: gl::Program,
+    size: Option<gl::UniformLocation>,
+    rect: Option<gl::UniformLocation>,
+    radius: Option<gl::UniformLocation>,
+    color: Option<gl::UniformLocation>,
+}
+
+/// Textured-quad program with its uniform locations, queried once after linking.
+struct TexProgram {
+    program: gl::Program,
+    size: Option<gl::UniformLocation>,
+    tex: Option<gl::UniformLocation>,
+}
 
 const TEX_VS: &str = "
 attribute vec2 a_pos;
@@ -122,6 +144,13 @@ impl Atlas {
         self.row_h = self.row_h.max(h);
         slot
     }
+
+    /// Restart packing at the origin; later uploads overwrite the old cells.
+    fn reset(&mut self) {
+        self.x = 0;
+        self.y = 0;
+        self.row_h = 0;
+    }
 }
 
 /// Expand a top-left anchored rect into six triangle vertices (8 floats/vert).
@@ -143,23 +172,23 @@ fn quad_verts(x: i32, y: i32, w: i32, h: i32) -> [f32; 12] {
     ]
 }
 
-/// Append one textured quad (position px, atlas slot px) to `batch`.
-#[allow(clippy::too_many_arguments)]
+/// Append one textured quad (`at`/`size` in px, atlas `slot` in px) to `batch`.
 fn push_tex_quad(
     batch: &mut Vec<f32>,
-    x: i32,
-    y: i32,
-    w: i32,
-    h: i32,
-    ax: i32,
-    ay: i32,
+    at: (i32, i32),
+    size: (i32, i32),
+    slot: (i32, i32),
     color: [u8; 3],
 ) {
-    let (x, y, w, h) = (x as f32, y as f32, w as f32, h as f32);
+    let ((x, y), (w, h), (ax, ay)) = (
+        (at.0 as f32, at.1 as f32),
+        (size.0 as f32, size.1 as f32),
+        (slot.0 as f32, slot.1 as f32),
+    );
     // UVs are atlas-pixel slots; normalize into 0..1 sampler space.
     let (ux, uy, uw, uh) = (
-        ax as f32 / ATLAS_SIZE as f32,
-        ay as f32 / ATLAS_SIZE as f32,
+        ax / ATLAS_SIZE as f32,
+        ay / ATLAS_SIZE as f32,
         w / ATLAS_SIZE as f32,
         h / ATLAS_SIZE as f32,
     );
@@ -208,6 +237,10 @@ fn compile(gl: &gl::Context, vs: &str, fs: &str) -> Result<gl::Program, String> 
         }
         gl.attach_shader(program, v);
         gl.attach_shader(program, f);
+        // Fixed attribute locations, bound before linking.
+        gl.bind_attrib_location(program, A_POS, "a_pos");
+        gl.bind_attrib_location(program, A_UV, "a_uv");
+        gl.bind_attrib_location(program, A_COLOR, "a_color");
         gl.link_program(program);
         if !gl.get_program_link_status(program) {
             return Err(gl.get_program_info_log(program));
@@ -369,8 +402,7 @@ impl GpuDisplay {
                 None => std::ptr::null(),
             })
         };
-        let tex_program = compile(&gl, TEX_VS, TEX_FS)?;
-        let rect_program = compile(&gl, RECT_VS, RECT_FS)?;
+        let (rect_program, tex_program) = build_programs(&gl)?;
         let vbo = unsafe { gl.create_buffer() }.expect("create vbo");
         let atlas = Atlas::new(&gl);
         unsafe {
@@ -388,8 +420,8 @@ impl GpuDisplay {
             surface,
             wl_window,
             gl,
-            tex_program,
             rect_program,
+            tex_program,
             vbo,
             atlas,
             glyph_slots: HashMap::new(),
@@ -409,8 +441,8 @@ pub struct Gpu {
     surface: egl::Surface,
     wl_window: WlEglSurface,
     gl: gl::Context,
-    tex_program: gl::Program,
-    rect_program: gl::Program,
+    rect_program: RectProgram,
+    tex_program: TexProgram,
     vbo: gl::Buffer,
     atlas: Atlas,
     glyph_slots: HashMap<char, (i32, i32)>,
@@ -434,9 +466,25 @@ impl Gpu {
         unsafe { self.gl.viewport(0, 0, width, height) };
     }
 
+    /// Forget every glyph and icon atlas slot. Call after the output scale
+    /// changes: glyphs and icons come back at a new size.
+    pub fn invalidate_caches(&mut self) {
+        self.atlas.reset();
+        self.glyph_slots.clear();
+        self.icon_slots.clear();
+    }
+
     /// Composite one frame and swap. `Err` marks the GPU path unusable.
-    pub fn draw(&mut self, text: &mut Text, frame: &Frame<'_>) -> Result<(), String> {
+    /// `window_alpha` (0..=255) fades the whole framebuffer, as the software
+    /// path's window-level alpha does.
+    pub fn draw(
+        &mut self,
+        text: &mut Text,
+        frame: &Frame<'_>,
+        window_alpha: u8,
+    ) -> Result<(), String> {
         let t_cpu = Instant::now();
+        let view = (frame.w, frame.h);
         unsafe {
             self.gl.clear_color(0.0, 0.0, 0.0, 0.0);
             self.gl.clear(gl::COLOR_BUFFER_BIT);
@@ -444,24 +492,8 @@ impl Gpu {
             self.gl.blend_func(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
             self.gl.bind_buffer(gl::ARRAY_BUFFER, Some(self.vbo));
         }
-        self.draw_rects(frame);
-        self.draw_text_icons(text, frame);
-        self.cpu_us = t_cpu.elapsed().as_micros() as u64;
-        self.egl
-            .swap_buffers(self.display, self.surface)
-            .map_err(|e| format!("eglSwapBuffers: {e:?}"))
-    }
-
-    /// SDF rounded rects: background, rule, selection bar, cursor.
-    fn draw_rects(&self, frame: &Frame<'_>) {
-        let gl = &self.gl;
-        unsafe {
-            gl.use_program(Some(self.rect_program));
-            let size_loc = gl.get_uniform_location(self.rect_program, "u_size");
-            gl.uniform_2_f32(size_loc.as_ref(), frame.w as f32, frame.h as f32);
-        }
         for op in &frame.ops {
-            let Op::RoundRect {
+            if let Op::RoundRect {
                 x,
                 y,
                 w,
@@ -469,40 +501,66 @@ impl Gpu {
                 radius,
                 color,
             } = op
-            else {
-                continue;
-            };
-            unsafe {
-                let rect_loc = gl.get_uniform_location(self.rect_program, "u_rect");
-                let radius_loc = gl.get_uniform_location(self.rect_program, "u_radius");
-                let color_loc = gl.get_uniform_location(self.rect_program, "u_color");
-                gl.uniform_4_f32(
-                    rect_loc.as_ref(),
-                    *x as f32,
-                    *y as f32,
-                    *w as f32,
-                    *h as f32,
-                );
-                gl.uniform_1_f32(radius_loc.as_ref(), *radius as f32);
-                gl.uniform_4_f32(
-                    color_loc.as_ref(),
-                    color[0] as f32 / 255.0,
-                    color[1] as f32 / 255.0,
-                    color[2] as f32 / 255.0,
-                    color[3] as f32 / 255.0,
-                );
-                let bytes: Vec<u8> = quad_verts(*x, *y, *w, *h)
-                    .iter()
-                    .flat_map(|f| f.to_ne_bytes())
-                    .collect();
-                gl.buffer_data_u8_slice(gl::ARRAY_BUFFER, &bytes, gl::STREAM_DRAW);
-                let pos_loc = gl
-                    .get_attrib_location(self.rect_program, "a_pos")
-                    .unwrap_or(0);
-                gl.vertex_attrib_pointer_f32(pos_loc, 2, gl::FLOAT, false, 2 * 4, 0);
-                gl.enable_vertex_attrib_array(pos_loc);
-                gl.draw_arrays(gl::TRIANGLES, 0, 6);
+            {
+                self.draw_round_rect(view, (*x, *y), (*w, *h), *radius, *color);
             }
+        }
+        self.draw_text_icons(text, frame);
+        if window_alpha != 255 {
+            // dst = dst * src_alpha on all four channels.
+            unsafe {
+                self.gl.blend_func(gl::ZERO, gl::SRC_ALPHA);
+            }
+            self.draw_round_rect(view, (0, 0), view, 0, [0, 0, 0, window_alpha]);
+            unsafe {
+                self.gl.blend_func(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
+            }
+        }
+        self.cpu_us = t_cpu.elapsed().as_micros() as u64;
+        self.egl
+            .swap_buffers(self.display, self.surface)
+            .map_err(|e| format!("eglSwapBuffers: {e:?}"))
+    }
+
+    /// One SDF rounded rect through the rect program.
+    fn draw_round_rect(
+        &self,
+        view: (i32, i32),
+        at: (i32, i32),
+        size: (i32, i32),
+        radius: i32,
+        color: [u8; 4],
+    ) {
+        let gl = &self.gl;
+        let (x, y) = at;
+        let (w, h) = size;
+        let RectProgram {
+            program,
+            size: view_loc,
+            rect,
+            radius: radius_loc,
+            color: color_loc,
+        } = &self.rect_program;
+        let bytes: Vec<u8> = quad_verts(x, y, w, h)
+            .iter()
+            .flat_map(|f| f.to_ne_bytes())
+            .collect();
+        unsafe {
+            gl.use_program(Some(*program));
+            gl.uniform_2_f32(view_loc.as_ref(), view.0 as f32, view.1 as f32);
+            gl.uniform_4_f32(rect.as_ref(), x as f32, y as f32, w as f32, h as f32);
+            gl.uniform_1_f32(radius_loc.as_ref(), radius as f32);
+            gl.uniform_4_f32(
+                color_loc.as_ref(),
+                color[0] as f32 / 255.0,
+                color[1] as f32 / 255.0,
+                color[2] as f32 / 255.0,
+                color[3] as f32 / 255.0,
+            );
+            gl.buffer_data_u8_slice(gl::ARRAY_BUFFER, &bytes, gl::STREAM_DRAW);
+            gl.vertex_attrib_pointer_f32(A_POS, 2, gl::FLOAT, false, 2 * 4, 0);
+            gl.enable_vertex_attrib_array(A_POS);
+            gl.draw_arrays(gl::TRIANGLES, 0, 6);
         }
     }
 
@@ -517,13 +575,11 @@ impl Gpu {
         } = self;
         let gl = &self.gl;
         unsafe {
-            gl.use_program(Some(*tex_program));
-            let size_loc = gl.get_uniform_location(*tex_program, "u_size");
-            gl.uniform_2_f32(size_loc.as_ref(), frame.w as f32, frame.h as f32);
+            gl.use_program(Some(tex_program.program));
+            gl.uniform_2_f32(tex_program.size.as_ref(), frame.w as f32, frame.h as f32);
             gl.active_texture(gl::TEXTURE0);
             gl.bind_texture(gl::TEXTURE_2D, Some(atlas.tex));
-            let tex_loc = gl.get_uniform_location(*tex_program, "u_tex");
-            gl.uniform_1_i32(tex_loc.as_ref(), 0);
+            gl.uniform_1_i32(tex_program.tex.as_ref(), 0);
         }
         let mut batch: Vec<f32> = Vec::new();
         for op in &frame.ops {
@@ -542,12 +598,9 @@ impl Gpu {
                         };
                         push_tex_quad(
                             &mut batch,
-                            gx,
-                            top,
-                            metrics.width as i32,
-                            metrics.height as i32,
-                            slot.0,
-                            slot.1,
+                            (gx, top),
+                            (metrics.width as i32, metrics.height as i32),
+                            slot,
                             *color,
                         );
                     });
@@ -565,12 +618,9 @@ impl Gpu {
                     };
                     push_tex_quad(
                         &mut batch,
-                        *x,
-                        *y,
-                        icon.width as i32,
-                        icon.height as i32,
-                        slot.0,
-                        slot.1,
+                        (*x, *y),
+                        (icon.width as i32, icon.height as i32),
+                        slot,
                         [255, 255, 255],
                     );
                 }
@@ -580,17 +630,36 @@ impl Gpu {
         unsafe {
             let bytes: Vec<u8> = batch.iter().flat_map(|f| f.to_ne_bytes()).collect();
             gl.buffer_data_u8_slice(gl::ARRAY_BUFFER, &bytes, gl::STREAM_DRAW);
-            let pos_loc = gl.get_attrib_location(*tex_program, "a_pos").unwrap_or(0);
-            let uv_loc = gl.get_attrib_location(*tex_program, "a_uv").unwrap_or(1);
-            let color_loc = gl.get_attrib_location(*tex_program, "a_color").unwrap_or(2);
             let stride = 8 * 4;
-            gl.vertex_attrib_pointer_f32(pos_loc, 2, gl::FLOAT, false, stride, 0);
-            gl.vertex_attrib_pointer_f32(uv_loc, 2, gl::FLOAT, false, stride, 2 * 4);
-            gl.vertex_attrib_pointer_f32(color_loc, 4, gl::FLOAT, false, stride, 4 * 4);
-            gl.enable_vertex_attrib_array(pos_loc);
-            gl.enable_vertex_attrib_array(uv_loc);
-            gl.enable_vertex_attrib_array(color_loc);
+            gl.vertex_attrib_pointer_f32(A_POS, 2, gl::FLOAT, false, stride, 0);
+            gl.vertex_attrib_pointer_f32(A_UV, 2, gl::FLOAT, false, stride, 2 * 4);
+            gl.vertex_attrib_pointer_f32(A_COLOR, 4, gl::FLOAT, false, stride, 4 * 4);
+            gl.enable_vertex_attrib_array(A_POS);
+            gl.enable_vertex_attrib_array(A_UV);
+            gl.enable_vertex_attrib_array(A_COLOR);
             gl.draw_arrays(gl::TRIANGLES, 0, (batch.len() / 8) as i32);
         }
     }
+}
+
+/// Link both programs and query their uniform locations once.
+fn build_programs(gl: &gl::Context) -> Result<(RectProgram, TexProgram), String> {
+    let rect_program = compile(gl, RECT_VS, RECT_FS)?;
+    let tex_program = compile(gl, TEX_VS, TEX_FS)?;
+    Ok(unsafe {
+        (
+            RectProgram {
+                program: rect_program,
+                size: gl.get_uniform_location(rect_program, "u_size"),
+                rect: gl.get_uniform_location(rect_program, "u_rect"),
+                radius: gl.get_uniform_location(rect_program, "u_radius"),
+                color: gl.get_uniform_location(rect_program, "u_color"),
+            },
+            TexProgram {
+                program: tex_program,
+                size: gl.get_uniform_location(tex_program, "u_size"),
+                tex: gl.get_uniform_location(tex_program, "u_tex"),
+            },
+        )
+    })
 }

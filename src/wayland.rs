@@ -509,8 +509,9 @@ impl Launcher {
             }
         };
         let text = &mut self.text;
-        let outcome =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| gpu.draw(text, &frame)));
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            gpu.draw(text, &frame, window_alpha)
+        }));
         if Bench::active() {
             let total = t_draw.map_or(0, |t| t.elapsed().as_micros() as u64);
             self.bench.frame(build_us, total);
@@ -670,6 +671,7 @@ impl LayerShellHandler for Launcher {
             let _ = self.pool.resize((w * h * 4) as usize);
             if let Render::Gpu(gpu) = &mut self.render {
                 gpu.resize(w as i32, h as i32);
+                gpu.invalidate_caches();
             }
         }
         self.redraw();
