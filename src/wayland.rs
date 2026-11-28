@@ -71,6 +71,11 @@ struct Launcher {
     text: font::Text,
     width: u32,
     height: u32,
+    /// Buffer px per logical px. Layout, animation and margins stay in logical
+    /// px; only buffers scale, so `width`/`height` are buffer px.
+    scale: i32,
+    /// The layer surface's logical size.
+    logical: (u32, u32),
     exit: Option<LoopSignal>,
     outcome: Outcome,
     bench: Bench,
@@ -140,6 +145,7 @@ fn acquire_display_benched(conn: &Connection, bench: &mut Bench) -> Option<gpu::
     bench.egl_init_us = t.map_or(0, |t| t.elapsed().as_micros() as u64);
     display
 }
+
 pub fn run(initial_query: &str) -> Result<(), String> {
     if env::var_os("WAYLAND_DISPLAY").is_none() && env::var_os("WAYLAND_SOCKET").is_none() {
         return Err("not in a Wayland session: WAYLAND_DISPLAY is unset".into());
@@ -225,6 +231,8 @@ pub fn run(initial_query: &str) -> Result<(), String> {
         text,
         width: draw::WIDTH as u32,
         height: draw::HEIGHT as u32,
+        scale: 1,
+        logical: (draw::WIDTH as u32, draw::HEIGHT as u32),
         exit: None,
         outcome: Outcome::Cancel,
         bench,
@@ -346,29 +354,13 @@ impl Launcher {
         };
         let (w, h) = (self.width as i32, self.height as i32);
         let page = self.selected / draw::VISIBLE_ROWS * draw::VISIBLE_ROWS;
-        let visible: Vec<usize> = self
-            .filtered
-            .iter()
-            .skip(page)
-            .take(draw::VISIBLE_ROWS)
-            .copied()
-            .collect();
-        for &i in &visible {
-            self.icon_cache.entry(i).or_insert_with(|| {
-                icons::load(
-                    self.apps[i].icon_name.as_deref().unwrap_or(""),
-                    crate::icons::ICON_SIZE,
-                )
-            });
-        }
-        let rows: Vec<draw::Row> = visible
-            .iter()
-            .map(|&i| draw::Row {
-                name: self.apps[i].name.as_str(),
-                icon: self.icon_cache.get(&i).and_then(|s| s.as_ref()),
-                key: i,
-            })
-            .collect();
+        let rows = rows(
+            &self.apps,
+            &self.filtered,
+            page,
+            &mut self.icon_cache,
+            self.scale,
+        );
         let window_alpha = (self.anim.alpha * 255.0).round() as u8;
         self.bench.fold_key();
         let t_build = Bench::active().then(Instant::now);
@@ -381,30 +373,18 @@ impl Launcher {
                 &rows,
                 self.selected - page,
                 self.anim.highlight_y,
-                draw::View { w, h, scale: 1 },
+                draw::View {
+                    w,
+                    h,
+                    scale: self.scale,
+                },
             )
         };
         let build_us = t_build.map_or(0, |t| t.elapsed().as_micros() as u64);
         let t_draw = Bench::active().then(Instant::now);
         let layer = layer.clone();
-
-        let margin = -self.anim.offset.round() as i32;
-        let paint_shm = |pool: &mut SlotPool,
-                         layer: &LayerSurface,
-                         text: &mut font::Text,
-                         frame: &draw::Frame<'_>| {
-            let Ok((buffer, px)) = pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else {
-                return;
-            };
-            let mut canvas = crate::canvas::Canvas::new(px, w, h);
-            draw::render_shm(&mut canvas, text, frame);
-            canvas.fade(window_alpha);
-            layer.set_margin(margin, 0, 0, 0);
-            layer.wl_surface().damage_buffer(0, 0, w, h);
-            if buffer.attach_to(layer.wl_surface()).is_ok() {
-                layer.commit();
-            }
-        };
+        // The slide moves the window for both renderers; the margin is logical px.
+        layer.set_margin(-self.anim.offset.round() as i32, 0, 0, 0);
 
         // The GPU path is panic-contained: NVIDIA's EGL can return NULL
         // displays without an error, which makes khronos-egl panic.
@@ -412,7 +392,7 @@ impl Launcher {
         let mut gpu = match gpu {
             Render::Gpu(gpu) => gpu,
             Render::Shm => {
-                paint_shm(&mut self.pool, &layer, &mut self.text, &frame);
+                paint_shm(&mut self.pool, &layer, &mut self.text, &frame, window_alpha);
                 if Bench::active() {
                     let total = t_draw.map_or(0, |t| t.elapsed().as_micros() as u64);
                     self.bench.frame(build_us, total);
@@ -421,28 +401,29 @@ impl Launcher {
             }
         };
         let text = &mut self.text;
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            gpu.draw(text, &frame, window_alpha)
-        }));
+        let drawn = guarded("draw", || gpu.draw(text, &frame, window_alpha));
         if Bench::active() {
             let total = t_draw.map_or(0, |t| t.elapsed().as_micros() as u64);
             self.bench.frame(build_us, total);
             self.bench.gpu_cpu(gpu.cpu_us);
         }
-        match outcome {
-            Ok(Ok(())) => self.render = Render::Gpu(gpu),
-            Ok(Err(e)) => {
-                eprintln!("wlaunch: GPU rendering failed ({e}); using software");
-                paint_shm(&mut self.pool, &layer, text, &frame);
-            }
-            Err(p) => {
-                let msg = p
-                    .downcast_ref::<String>()
-                    .cloned()
-                    .or_else(|| p.downcast_ref::<&'static str>().map(|s| (*s).to_owned()))
-                    .unwrap_or_else(|| "unknown panic".into());
-                eprintln!("wlaunch: GPU rendering panicked ({msg}); using software");
-                paint_shm(&mut self.pool, &layer, text, &frame);
+        if drawn.is_some() {
+            self.render = Render::Gpu(gpu);
+        } else {
+            paint_shm(&mut self.pool, &layer, text, &frame, window_alpha);
+        }
+    }
+
+    /// Size the buffers for the current logical size and scale.
+    fn resize_buffers(&mut self) {
+        let w = self.logical.0.max(draw::WIDTH as u32) * self.scale as u32;
+        let h = self.logical.1.max(draw::HEIGHT as u32) * self.scale as u32;
+        if (w, h) != (self.width, self.height) {
+            self.width = w;
+            self.height = h;
+            let _ = self.pool.resize((w * h * 4) as usize);
+            if let Render::Gpu(gpu) = &mut self.render {
+                gpu.resize(w as i32, h as i32);
             }
         }
     }
@@ -494,8 +475,8 @@ impl Launcher {
                 if self.modifiers.ctrl || self.modifiers.alt || self.modifiers.logo {
                     return;
                 }
-                // libxkbcommon maps Tab/Delete/KP_Enter to control bytes; only
-                // real text belongs in the query.
+                // libxkbcommon maps Tab and Delete to control bytes; only real
+                // text belongs in the query.
                 if let Some(s) = event.utf8
                     && !s.chars().any(char::is_control)
                 {
@@ -513,9 +494,31 @@ impl CompositorHandler for Launcher {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        _: i32,
+        surface: &wl_surface::WlSurface,
+        new_factor: i32,
     ) {
+        if self
+            .layer
+            .as_ref()
+            .is_none_or(|l| l.wl_surface() != surface)
+            || new_factor < 1
+            || new_factor == self.scale
+        {
+            return;
+        }
+        // Before any buffer is committed at the new size.
+        surface.set_buffer_scale(new_factor);
+        self.scale = new_factor;
+        self.text.set_scale(new_factor);
+        self.icon_cache.clear(); // icons are decoded per scale
+        if let Render::Gpu(gpu) = &mut self.render {
+            gpu.invalidate_caches();
+        }
+        self.resize_buffers();
+        if self.configured {
+            // Never attach a buffer before the initial layer-shell configure.
+            self.redraw();
+        }
     }
 
     fn transform_changed(
@@ -579,18 +582,58 @@ impl LayerShellHandler for Launcher {
             return;
         }
         self.configured = true;
-        let w = configure.new_size.0.max(draw::WIDTH as u32);
-        let h = configure.new_size.1.max(draw::HEIGHT as u32);
-        if (w, h) != (self.width, self.height) {
-            self.width = w;
-            self.height = h;
-            let _ = self.pool.resize((w * h * 4) as usize);
-            if let Render::Gpu(gpu) = &mut self.render {
-                gpu.resize(w as i32, h as i32);
-                gpu.invalidate_caches();
-            }
-        }
+        self.logical = configure.new_size;
+        self.resize_buffers();
         self.redraw();
+    }
+}
+
+/// The visible page's rows, loading their icons into `cache` on first use.
+fn rows<'a>(
+    apps: &'a [apps::App],
+    filtered: &[usize],
+    page: usize,
+    cache: &'a mut HashMap<usize, Option<icons::Icon>>,
+    scale: i32,
+) -> Vec<draw::Row<'a>> {
+    for &i in filtered.iter().skip(page).take(draw::VISIBLE_ROWS) {
+        cache.entry(i).or_insert_with(|| {
+            icons::load(
+                apps[i].icon_name.as_deref().unwrap_or(""),
+                icons::ICON_SIZE * scale as u32,
+            )
+        });
+    }
+    filtered
+        .iter()
+        .skip(page)
+        .take(draw::VISIBLE_ROWS)
+        .map(|&i| draw::Row {
+            name: apps[i].name.as_str(),
+            icon: cache.get(&i).and_then(|s| s.as_ref()),
+            key: i,
+        })
+        .collect()
+}
+
+/// Rasterize `frame` into a shm buffer and commit it on `layer`.
+fn paint_shm(
+    pool: &mut SlotPool,
+    layer: &LayerSurface,
+    text: &mut font::Text,
+    frame: &draw::Frame<'_>,
+    window_alpha: u8,
+) {
+    let (w, h) = (frame.w, frame.h);
+    let Ok((buffer, px)) = pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else {
+        return;
+    };
+    let mut canvas = crate::canvas::Canvas::new(px, w, h);
+    draw::render_shm(&mut canvas, text, frame);
+    canvas.fade(window_alpha);
+    layer.wl_surface().damage_buffer(0, 0, w, h);
+    if buffer.attach_to(layer.wl_surface()).is_ok() {
+        layer.commit();
     }
 }
 

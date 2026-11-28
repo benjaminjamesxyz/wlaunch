@@ -52,8 +52,6 @@ impl Text {
     }
 
     /// Drops the glyph cache only when the scale changed.
-    // Not called until the scale-plumbing slice lands.
-    #[allow(dead_code)]
     pub fn set_scale(&mut self, scale: i32) {
         if scale != self.scale {
             self.scale = scale;
