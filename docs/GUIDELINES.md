@@ -21,12 +21,15 @@ this file is the reference.
   `Adwaita` when nothing is configured, and falls back to `hicolor`. PNG and
   SVG icons both work.
 - `sh`, and `$TERMINAL` for `.desktop` entries with `Terminal=true`.
+- `loginctl` (systemd, or elogind on non-systemd systems) for the power menu;
+  Log out additionally needs Hyprland or sway.
 - `libEGL.so.1`, only when the GPU renderer is enabled with `WLAUNCH_GPU=1`.
 
 ### Running
 
 ```sh
 wlaunch [QUERY]
+wlaunch --power
 ```
 
 `QUERY` pre-filters the list. The panel is a 640×420 logical overlay that the
@@ -36,6 +39,13 @@ it; `Esc` does. Starting it again while it is open does nothing. The key
 table is in the README under *Usage*. `wlaunch --version` and `wlaunch
 --help` print and exit at once, also while the launcher is open.
 
+With `--power` the launcher lists six actions instead of apps: Lock, Log
+out, Suspend, Hibernate, Reboot and Shut down. They run through `loginctl`
+(systemd or elogind); Log out exits Hyprland or sway. polkit may ask for
+authentication depending on the desktop. Actions run detached exactly like
+apps, so there is no confirmation — the entry executes the moment `Enter`
+is pressed.
+
 Exit status is `0` after `Esc` and after launching an app. It is `1` on
 error, with one `wlaunch: ...` line on stderr.
 
@@ -43,6 +53,7 @@ Bind it to a key. Hyprland, `~/.config/hypr/hyprland.conf`:
 
 ```ini
 bind = SUPER, D, exec, wlaunch
+bind = SUPER, P, exec, wlaunch --power
 ```
 
 sway, `~/.config/sway/config`:
@@ -88,6 +99,7 @@ GL calls per frame, `init` is the EGL and shader setup time.
 | `GPU ... using software rendering` | EGL failed to initialize | Informational; the launcher still works. Check `libEGL.so.1` |
 | Blurry text | Fractional output scale | Use an integer scale |
 | A terminal app does not start | `$TERMINAL` unset, or it does not accept `-e` | Set `TERMINAL` to such a terminal |
+| A power action does nothing | `loginctl` failed, or polkit denied it | Run `loginctl poweroff` in a terminal to see the error |
 | Pressing the key again does nothing | The launcher is already open | `Esc` closes it; the second start exits at once |
 
 ## Development

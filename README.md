@@ -53,6 +53,7 @@ Usage details, development rules and the release process are in
 
 ```sh
 wlaunch [QUERY]    # QUERY pre-filters the list
+wlaunch --power    # power menu: lock, log out, suspend, hibernate, reboot, shut down
 wlaunch --version
 wlaunch --help
 ```
@@ -77,6 +78,7 @@ Bind it in your compositor config, e.g. Hyprland:
 
 ```ini
 bind = SUPER, D, exec, wlaunch
+bind = SUPER, P, exec, wlaunch --power
 ```
 
 ## Environment
@@ -109,6 +111,8 @@ still enables the GPU renderer).
 - `src/apps.rs` — scans `$XDG_DATA_HOME`/`$XDG_DATA_DIRS` `applications/`
   dirs for `.desktop` files (first entry per desktop-ID wins), strips `Exec`
   field codes, dedupes, filters.
+- `src/power.rs` — power menu entries: `loginctl` actions (systemd or
+  elogind) plus a compositor-specific log out for Hyprland and sway.
 - `src/font.rs` — finds a system font (fontconfig `fc-match`, scan fallback),
   rasterizes glyphs with fontdue, re-rasterizes when the output scale changes.
 - `src/icons.rs` — resolves freedesktop icon names via `freedesktop-icons`

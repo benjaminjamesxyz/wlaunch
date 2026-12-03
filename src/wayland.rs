@@ -37,7 +37,7 @@ use wayland_client::{
 };
 
 use crate::bench::Bench;
-use crate::{anim, apps, draw, font, gpu, icons};
+use crate::{anim, apps, draw, font, gpu, icons, power};
 
 enum Outcome {
     Cancel,
@@ -76,6 +76,8 @@ struct Launcher {
     scale: i32,
     /// The layer surface's logical size.
     logical: (u32, u32),
+    /// The launcher lists power actions instead of apps.
+    power_menu: bool,
     exit: Option<LoopSignal>,
     outcome: Outcome,
     bench: Bench,
@@ -146,14 +148,12 @@ fn acquire_display_benched(conn: &Connection, bench: &mut Bench) -> Option<gpu::
     display
 }
 
-pub fn run(initial_query: &str) -> Result<(), String> {
-    if env::var_os("WAYLAND_DISPLAY").is_none() && env::var_os("WAYLAND_SOCKET").is_none() {
-        return Err("not in a Wayland session: WAYLAND_DISPLAY is unset".into());
-    }
-    let mut bench = Bench::default();
-    if Bench::active() {
-        bench.t0 = Some(Instant::now());
-    }
+pub fn run(initial_query: &str, power_menu: bool) -> Result<(), String> {
+    session_env()?;
+    let mut bench = Bench {
+        t0: Bench::active().then(Instant::now),
+        ..Default::default()
+    };
     let Session {
         conn,
         globals,
@@ -165,7 +165,7 @@ pub fn run(initial_query: &str) -> Result<(), String> {
     } = open()?;
     let qh = queue.handle();
     let t_scan = Bench::active().then(Instant::now);
-    let app_list = apps::scan();
+    let app_list = list_entries(power_menu);
     bench.scan_us = t_scan.map_or(0, |t| t.elapsed().as_micros() as u64);
     if app_list.is_empty() {
         return Err("no .desktop applications found".into());
@@ -233,6 +233,7 @@ pub fn run(initial_query: &str) -> Result<(), String> {
         height: draw::HEIGHT as u32,
         scale: 1,
         logical: (draw::WIDTH as u32, draw::HEIGHT as u32),
+        power_menu,
         exit: None,
         outcome: Outcome::Cancel,
         bench,
@@ -268,6 +269,23 @@ struct Session {
     layer_shell: LayerShell,
     shm: Shm,
     pool: SlotPool,
+}
+
+/// Fail when there is no Wayland session to connect to.
+fn session_env() -> Result<(), String> {
+    if env::var_os("WAYLAND_DISPLAY").is_none() && env::var_os("WAYLAND_SOCKET").is_none() {
+        return Err("not in a Wayland session: WAYLAND_DISPLAY is unset".into());
+    }
+    Ok(())
+}
+
+/// The entries to list: power actions, or the installed applications.
+fn list_entries(power_menu: bool) -> Vec<apps::App> {
+    if power_menu {
+        power::entries()
+    } else {
+        apps::scan()
+    }
 }
 
 /// Connect and bind `wl_compositor`, `wlr-layer-shell` and `wl_shm`.
@@ -366,11 +384,16 @@ impl Launcher {
         let t_build = Bench::active().then(Instant::now);
         let frame = {
             let Self { text, query, .. } = self;
+            let noun = if self.power_menu { "actions" } else { "apps" };
+            let list = draw::List {
+                total: self.filtered.len(),
+                noun,
+                rows: &rows,
+            };
             draw::build_frame(
                 text,
                 query,
-                self.filtered.len(),
-                &rows,
+                &list,
                 self.selected - page,
                 self.anim.highlight_y,
                 draw::View {

@@ -76,13 +76,22 @@ pub struct View {
     pub scale: i32,
 }
 
-/// Lay out the launcher UI into paint ops. `rows` is the visible page only,
-/// `selected_row` indexes into it and `highlight_y` is in logical px.
+/// The list page to lay out.
+pub struct List<'a> {
+    /// Number of matches.
+    pub total: usize,
+    /// Unit for the match count, e.g. "apps" or "actions".
+    pub noun: &'static str,
+    /// The visible page.
+    pub rows: &'a [Row<'a>],
+}
+
+/// Lay out the launcher UI into paint ops. `list.rows` is the visible page
+/// only, `selected_row` indexes into it and `highlight_y` is in logical px.
 pub fn build_frame<'a>(
     text: &mut Text,
     query: &str,
-    total: usize,
-    rows: &[Row<'a>],
+    list: &List<'a>,
     selected_row: usize,
     highlight_y: f32,
     view: View,
@@ -100,15 +109,15 @@ pub fn build_frame<'a>(
         color: BG,
     });
 
-    let placeholder = "Search apps…";
+    let placeholder = format!("Search {}…", list.noun);
     let qx = if query.is_empty() {
         ops.push(Op::Text {
             x: pad,
             y: pad + font_px,
             color: FG_DIM,
-            s: placeholder.to_owned(),
+            s: placeholder.clone(),
         });
-        pad + text.measure(placeholder)
+        pad + text.measure(&placeholder)
     } else {
         ops.push(Op::Text {
             x: pad,
@@ -128,7 +137,7 @@ pub fn build_frame<'a>(
             color: CURSOR,
         });
     }
-    let hint = format!("{total} apps");
+    let hint = format!("{} {}", list.total, list.noun);
     let hint_x = w - pad - text.measure(&hint);
     ops.push(Op::Text {
         x: hint_x,
@@ -145,7 +154,7 @@ pub fn build_frame<'a>(
         color: RULE,
     });
 
-    if total == 0 {
+    if list.total == 0 {
         let msg = if query.is_empty() {
             "No applications found"
         } else {
@@ -160,7 +169,7 @@ pub fn build_frame<'a>(
         return Frame { w, h, ops };
     }
 
-    if rows.get(selected_row).is_some() {
+    if list.rows.get(selected_row).is_some() {
         ops.push(Op::RoundRect {
             x: 4 * s,
             y: (highlight_y * s as f32).round() as i32,
@@ -171,7 +180,7 @@ pub fn build_frame<'a>(
         });
     }
 
-    push_rows(&mut ops, rows, selected_row, s, row_h, font_px);
+    push_rows(&mut ops, list.rows, selected_row, s, row_h, font_px);
     Frame { w, h, ops }
 }
 
@@ -238,8 +247,13 @@ mod tests {
         }
     }
 
-    fn ops<'a>(text: &mut Text, rows: &[Row<'a>], view: View) -> Vec<Op<'a>> {
-        build_frame(text, "ap", 5, rows, 0, 46.0, view).ops
+    fn ops<'a>(text: &mut Text, rows: &'a [Row<'a>], view: View) -> Vec<Op<'a>> {
+        let list = List {
+            total: 5,
+            noun: "apps",
+            rows,
+        };
+        build_frame(text, "ap", &list, 0, 46.0, view).ops
     }
 
     /// Advances are truncated per glyph, so a text-derived position may sit
