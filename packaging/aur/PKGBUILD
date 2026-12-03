@@ -1,6 +1,6 @@
 # Maintainer: Benjamin James <github@benjaminjames.xyz>
 pkgname=wlaunch
-pkgver=0.2.0
+pkgver=0.3.0
 pkgrel=1
 pkgdesc='Wayland app launcher: one binary, no GUI toolkit, wlr-layer-shell'
 arch=(x86_64)
